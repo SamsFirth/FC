@@ -92,6 +92,31 @@ RELATIVE_WEEK_RANGE_PATTERN = re.compile(
     r"(?:星期|周)?"
     r"(?P<end_day>[一二三四五六日天])"
 )
+DELAYED_RANGE_PATTERN = re.compile(
+    r"(?P<future>未来)?\s*"
+    r"(?P<number>\d+|[零一二两三四五六七八九十百千]+)\s*"
+    r"(?P<measure>个)?"
+    r"(?P<unit>小时|天|日|周|星期|月|年)"
+    r"(?P<suffix>以后|之后|后)"
+)
+STRUCTURED_WEEK_RANGE_PATTERN = re.compile(
+    r"(?P<prefix>[上下这本](?:周|星期))"
+    r"(?P<start>[一二三四五六日天])\s*"
+    r"(?:到|至|[-—－~～]+)\s*"
+    r"(?:周|星期)?(?P<end>[一二三四五六日天])"
+)
+STRUCTURED_MONTH_RANGE_PATTERN = re.compile(
+    r"(?:(?P<year>\d{4})年|"
+    r"(?P<relative_year>今年|去年|前年|明年|后年))?"
+    r"(?P<start_month>\d{1,2}|[一二三四五六七八九十]+)月\s*"
+    r"(?:到|至|[-—－~～]+)\s*"
+    r"(?P<end_month>\d{1,2}|[一二三四五六七八九十]+)月"
+)
+STRUCTURED_RANGE_PATTERNS = (
+    DELAYED_RANGE_PATTERN,
+    STRUCTURED_WEEK_RANGE_PATTERN,
+    STRUCTURED_MONTH_RANGE_PATTERN,
+)
 PARAMETERIZED_RANGE_PATTERN = re.compile(
     r"^(?:(?P<recent_prefix>最近|近)(?:的)?|"
     r"(?P<past_prefix>过去)(?:的)?|"
@@ -147,6 +172,23 @@ BARE_DAILY_CYCLE_PATTERN = re.compile(
 )
 
 ALLOWED_DIRECTIONS = {"past", "future", "current", "unknown"}
+WEEKDAY_INDEX = {
+    "一": 0,
+    "二": 1,
+    "三": 2,
+    "四": 3,
+    "五": 4,
+    "六": 5,
+    "日": 6,
+    "天": 6,
+}
+RELATIVE_YEAR_OFFSETS = {
+    "前年": -2,
+    "去年": -1,
+    "今年": 0,
+    "明年": 1,
+    "后年": 2,
+}
 
 
 class TimeCandidate(TypedDict):
@@ -258,6 +300,10 @@ PLAN_KEYWORDS = (
 
 CLAUSE_SEPARATOR_PATTERN = re.compile(
     r"(?:\r\n|[\r\n\u2028\u2029，。！？；,!?;])"
+)
+EVENT_ANCHOR_SUFFIX_PATTERN = re.compile(
+    r"(?:结束|完成|开始|启动|发生|发布|到达|离开|召开|"
+    r"签署|签订|提交|批准|生效|到期|截止|开工|竣工)$"
 )
 
 
@@ -985,6 +1031,64 @@ def find_colloquial_occurrences(
     ]
 
 
+def find_structured_occurrences(
+    text: str,
+) -> list[ColloquialOccurrence]:
+    """发现延后表达和周期范围表达。"""
+    occurrences: list[ColloquialOccurrence] = []
+    for pattern in STRUCTURED_RANGE_PATTERNS:
+        for match in pattern.finditer(text):
+            start, end = match.span()
+            if (
+                pattern is DELAYED_RANGE_PATTERN
+                and has_event_anchor_before(text, start)
+            ):
+                continue
+            occurrences.append(
+                ColloquialOccurrence(match.group(0), start, end)
+            )
+    return sorted(
+        occurrences,
+        key=lambda item: (item.start, item.end),
+    )
+
+
+def has_event_anchor_before(text: str, start: int) -> bool:
+    """判断延后表达是否紧跟在文中事件锚点之后。"""
+    clause_start, _clause_end = clause_bounds(text, start)
+    prefix = text[clause_start:start].rstrip()
+    return prefix.endswith("后") or bool(
+        EVENT_ANCHOR_SUFFIX_PATTERN.search(prefix)
+    )
+
+
+def is_event_anchored_delayed_candidate(
+    text: str,
+    candidate: str | TimeCandidate,
+    expression: str,
+) -> bool:
+    """防止 Qwen 返回事件锚点表达中的延后子串。"""
+    if DELAYED_RANGE_PATTERN.fullmatch(expression.strip()) is None:
+        return False
+    source_start = (
+        candidate.get("source_start")
+        if isinstance(candidate, dict)
+        else None
+    )
+    starts = (
+        [source_start]
+        if isinstance(source_start, int)
+        else [
+            match.start()
+            for match in re.finditer(re.escape(expression), text)
+        ]
+    )
+    return bool(starts) and all(
+        has_event_anchor_before(text, start)
+        for start in starts
+    )
+
+
 def standalone_expression(text: str) -> str:
     """移除输入外围标点，用于识别独立口语表达。"""
     cleaned = text.strip()
@@ -1228,6 +1332,99 @@ def shift_calendar_months(value: date, months: int) -> date:
     return date(year, month, day)
 
 
+def shift_relative_datetime(
+    value: datetime,
+    unit: str,
+    amount: int,
+) -> datetime:
+    """按小时、自然日或自然月平移时间。"""
+    if unit == "hour":
+        return value + timedelta(hours=amount)
+    if unit == "day":
+        return value + timedelta(days=amount)
+    if unit == "week":
+        return value + timedelta(weeks=amount)
+
+    month_factor = {"month": 1, "year": 12}.get(unit)
+    if month_factor is None:
+        raise ValueError(f"不支持的延后单位：{unit}")
+    shifted = shift_calendar_months(
+        value.date(),
+        amount * month_factor,
+    )
+    return datetime.combine(shifted, value.time())
+
+
+def format_natural_day_range(
+    start_date: date,
+    end_date: date | None = None,
+) -> tuple[str, str]:
+    """将一个或一段自然日格式化为闭区间。"""
+    actual_end = start_date if end_date is None else end_date
+    return (
+        f"{start_date:%Y-%m-%d} 00:00:00",
+        f"{actual_end:%Y-%m-%d} 23:59:59",
+    )
+
+
+def calendar_month_range(
+    start_year: int,
+    start_month: int,
+    end_month: int,
+) -> tuple[date, date]:
+    """构造月份范围，结束月份较小时自动跨年。"""
+    end_year = start_year + int(end_month < start_month)
+    return (
+        date(start_year, start_month, 1),
+        date(
+            end_year,
+            end_month,
+            calendar.monthrange(end_year, end_month)[1],
+        ),
+    )
+
+
+def select_bare_month_range(
+    base_date: date,
+    start_month: int,
+    end_month: int,
+    direction: str,
+) -> tuple[date, date]:
+    """结合方向选择无年份月份范围的最近年份。"""
+    past_year = base_date.year - int(start_month > base_date.month)
+    past_range = calendar_month_range(
+        past_year,
+        start_month,
+        end_month,
+    )
+
+    future_year = base_date.year - 1
+    future_range = calendar_month_range(
+        future_year,
+        start_month,
+        end_month,
+    )
+    if future_range[1] < base_date:
+        future_range = calendar_month_range(
+            base_date.year,
+            start_month,
+            end_month,
+        )
+
+    if direction == "past":
+        return past_range
+    if direction == "future":
+        return future_range
+    return min(
+        (past_range, future_range),
+        key=lambda item: max(
+            (item[0] - base_date).days,
+            (base_date - item[1]).days,
+            0,
+        ),
+    )
+
+
 def build_past_range(
     base_time: datetime,
     unit: str,
@@ -1319,6 +1516,133 @@ def build_future_range(
     return (
         f"{start_date:%Y-%m-%d} 00:00:00",
         f"{end_date:%Y-%m-%d} 23:59:59",
+    )
+
+
+def parse_structured_range(
+    expression: str,
+    direction: str,
+    base_time: datetime,
+) -> tuple[str, str] | None:
+    """解析无需 JioNLP 的确定性结构时间范围。"""
+    cleaned = expression.strip()
+    match = DELAYED_RANGE_PATTERN.fullmatch(cleaned)
+
+    if match is not None:
+        try:
+            amount = parse_positive_integer(match.group("number"))
+        except ValueError:
+            return None
+        unit = PARAMETER_UNIT_MAP[match.group("unit")]
+        if amount > PARAMETER_UNIT_LIMITS[unit]:
+            return None
+
+        suffix = match.group("suffix")
+        if match.group("future") is not None:
+            if suffix == "后":
+                return None
+            _window_start, window_end = build_future_range(
+                base_time,
+                unit,
+                amount,
+                include_today=False,
+            )
+            target = datetime.strptime(window_end, DATETIME_FORMAT)
+            if unit != "hour":
+                target = datetime.combine(
+                    target.date() + timedelta(days=1),
+                    datetime.min.time(),
+                )
+        else:
+            target = shift_relative_datetime(base_time, unit, amount)
+
+        if suffix == "后":
+            if unit == "hour":
+                timestamp = target.strftime(DATETIME_FORMAT)
+                return timestamp, timestamp
+            return format_natural_day_range(target.date())
+
+        if unit == "hour":
+            end = (
+                shift_relative_datetime(target, "month", 3)
+                - timedelta(seconds=1)
+            )
+            return (
+                target.strftime(DATETIME_FORMAT),
+                end.strftime(DATETIME_FORMAT),
+            )
+
+        end_date = (
+            shift_calendar_months(target.date(), 3)
+            - timedelta(days=1)
+        )
+        return format_natural_day_range(target.date(), end_date)
+
+    week_match = STRUCTURED_WEEK_RANGE_PATTERN.fullmatch(cleaned)
+    if week_match is not None:
+        start_index = WEEKDAY_INDEX[week_match.group("start")]
+        end_index = WEEKDAY_INDEX[week_match.group("end")]
+        if end_index >= start_index:
+            return None
+        week_offset = {
+            "上": -1,
+            "这": 0,
+            "本": 0,
+            "下": 1,
+        }[week_match.group("prefix")[0]]
+        monday = (
+            base_time.date()
+            - timedelta(days=base_time.weekday())
+            + timedelta(weeks=week_offset)
+        )
+        return format_natural_day_range(
+            monday + timedelta(days=start_index),
+            monday + timedelta(days=end_index + 7),
+        )
+
+    month_match = STRUCTURED_MONTH_RANGE_PATTERN.fullmatch(cleaned)
+    if month_match is None:
+        return None
+    try:
+        start_month = parse_positive_integer(
+            month_match.group("start_month")
+        )
+        end_month = parse_positive_integer(
+            month_match.group("end_month")
+        )
+    except ValueError:
+        return None
+    if (
+        not 1 <= start_month <= 12
+        or not 1 <= end_month <= 12
+        or end_month >= start_month
+    ):
+        return None
+
+    explicit_year = month_match.group("year")
+    relative_year = month_match.group("relative_year")
+    if explicit_year is not None:
+        start_date, end_date = calendar_month_range(
+            int(explicit_year),
+            start_month,
+            end_month,
+        )
+    elif relative_year is not None:
+        start_date, end_date = calendar_month_range(
+            base_time.year + RELATIVE_YEAR_OFFSETS[relative_year],
+            start_month,
+            end_month,
+        )
+    else:
+        start_date, end_date = select_bare_month_range(
+            base_time.date(),
+            start_month,
+            end_month,
+            direction,
+        )
+    return format_natural_day_range(
+        start_date,
+        end_date,
     )
 
 
@@ -1707,6 +2031,20 @@ def parse_directional_cycle(
     raise ValueError("裸周期搜索未产生有效结果")
 
 
+def attach_candidate_source(
+    result: dict[str, Any],
+    candidate: str | TimeCandidate,
+) -> None:
+    """将候选在原文中的位置附加到解析结果。"""
+    if not isinstance(candidate, dict):
+        return
+    source_start = candidate.get("source_start")
+    source_end = candidate.get("source_end")
+    if isinstance(source_start, int) and isinstance(source_end, int):
+        result["source_start"] = source_start
+        result["source_end"] = source_end
+
+
 def parse_expressions(
     expressions: Sequence[str | TimeCandidate],
     base_timestamp: float,
@@ -1745,6 +2083,50 @@ def parse_expressions(
         result: dict[str, Any]
 
         if (
+            source_text is not None
+            and is_event_anchored_delayed_candidate(
+                source_text,
+                candidate,
+                expression,
+            )
+        ):
+            continue
+
+        try:
+            structured_range = parse_structured_range(
+                expression,
+                direction,
+                base_datetime,
+            )
+        except Exception as exc:
+            LOGGER.debug(
+                "结构时间规则解析失败：%s",
+                expression,
+                exc_info=True,
+            )
+            errors.append(
+                {
+                    "expression": expression,
+                    "stage": "structured_rule",
+                    "message": str(exc),
+                }
+            )
+            continue
+
+        if structured_range is not None:
+            start, end = structured_range
+            result = {
+                "expression": expression,
+                "type": "time_span",
+                "definition": "accurate",
+                "start": start,
+                "end": end,
+            }
+            attach_candidate_source(result, candidate)
+            results.append(result)
+            continue
+
+        if (
             colloquial_rule is not None
             and include_today is None
         ):
@@ -1773,15 +2155,7 @@ def parse_expressions(
                     "start": start,
                     "end": end,
                 }
-                if isinstance(candidate, dict):
-                    source_start = candidate.get("source_start")
-                    source_end = candidate.get("source_end")
-                    if isinstance(source_start, int) and isinstance(
-                        source_end,
-                        int,
-                    ):
-                        result["source_start"] = source_start
-                        result["source_end"] = source_end
+                attach_candidate_source(result, candidate)
                 results.append(result)
             except Exception as exc:
                 LOGGER.debug(
@@ -1815,15 +2189,7 @@ def parse_expressions(
                 "start": start,
                 "end": end,
             }
-            if isinstance(candidate, dict):
-                source_start = candidate.get("source_start")
-                source_end = candidate.get("source_end")
-                if isinstance(source_start, int) and isinstance(
-                    source_end,
-                    int,
-                ):
-                    result["source_start"] = source_start
-                    result["source_end"] = source_end
+            attach_candidate_source(result, candidate)
             results.append(result)
         except Exception as exc:
             LOGGER.debug(
@@ -1890,6 +2256,7 @@ def process_text(
     base_timestamp = clock()
     semantics = detect_document_semantics(text)
     local_occurrences = find_colloquial_occurrences(text)
+    structured_occurrences = find_structured_occurrences(text)
 
     try:
         expressions = extract_time_expressions(text, client, model)
@@ -1903,6 +2270,17 @@ def process_text(
         local_occurrences,
         client,
         model,
+    )
+    structured_candidates: list[TimeCandidate] = [
+        {
+            "expression": occurrence.expression,
+            "direction": "unknown",
+        }
+        for occurrence in structured_occurrences
+    ]
+    expressions = validate_candidates(
+        text,
+        [*expressions, *structured_candidates],
     )
     expressions = resolve_repeated_standard_occurrences(
         text,
