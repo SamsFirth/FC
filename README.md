@@ -1,11 +1,58 @@
 # FC
 
-基于本地 Qwen3-8B、vLLM 和 JioNLP 的中文时间范围提取程序。
+基于本地 Qwen3-8B、vLLM、JioNLP 和可配置业务政策的中文时间范围提取程序。
 
-项目包含：
+新版运行文件：
 
+- `semantic_time_extractor.py`：语义识别、证据校验、日期计算和交互输入。
+- `semantic_time_rules.yaml`：核心时间政策、业务政策、方向提示和典型案例。
 - `start_vllm.sh`：启动本地 Qwen vLLM 服务。
-- `time_extractor.py`：交互式提取并标准化中文时间范围。
-- `功能说明.txt`：当前规则、处理流程和运行方式说明。
 
-详细环境配置和支持能力请参阅 `功能说明.txt`。
+`time_extractor.py` 是旧版实现，仅作为历史版本保留。
+
+## 快速开始
+
+使用独立 Conda 环境 `shixi`，并安装运行依赖：
+
+```bash
+source /home/Users/caixinyuan/anaconda3/etc/profile.d/conda.sh
+conda activate shixi
+python -m pip install openai jionlp PyYAML
+```
+
+在第一个终端启动本地模型服务：
+
+```bash
+bash start_vllm.sh
+```
+
+在第二个终端启动时间提取程序：
+
+```bash
+python semantic_time_extractor.py
+```
+
+修改 `semantic_time_rules.yaml` 后，只需重启提取程序，无需重启 vLLM。也可以临时指定其他配置：
+
+```bash
+SEMANTIC_TIME_RULES_CONFIG=/absolute/path/rules.yaml \
+  python semantic_time_extractor.py
+```
+
+常用环境变量：
+
+- `QWEN_BASE_URL`：OpenAI兼容接口，默认 `http://127.0.0.1:8000/v1`
+- `QWEN_MODEL`：服务模型名，默认 `qwen-local`
+- `QWEN_TIMEOUT`：单次请求超时，默认30秒
+
+## 处理原则
+
+- Qwen负责识别时间表达、方向和业务语义，不直接计算最终日期。
+- 原文明确时间由JioNLP验证，配置政策由Python确定性执行。
+- 无原文证据、无配置依据的事件时间不会由模型猜测。
+- 支持过去、未来、多个时间段及总结、预算、计划类业务转换。
+- 最终只输出一个或多个时间段，或者空数组 `[]`。
+
+例如，“最新”表示当前自然日全天；“这两天”采用原文明示的两天，而“这几天”采用配置中的七天。
+
+配置文件开头提供了新增、修改和删除规则的详细说明。

@@ -1,0 +1,596 @@
+# 语义优先时间提取规则
+#
+# core_policies：由 Python 确定性执行，开发人员维护计算参数。
+# business_policies：由 Qwen 理解自然语言语义，业务人员可直接修改 instruction。
+# examples：用输入和标准语义帮助 Qwen 举一反三，不写死随日期变化的最终结果。
+# 修改后重启 semantic_time_extractor.py 生效。
+#
+# =============================================================================
+# 新增或修改规则教程
+# =============================================================================
+#
+# 一、先判断规则应放在哪里
+#
+# 1. 能用固定参数直接计算时间的规则，添加到 core_policies。
+#    例如：“最近”固定表示过去 3 个月，“这几天”固定表示 7 天。
+# 2. 需要结合文件名称或业务语义判断的规则，添加到 business_policies。
+#    例如：工作总结、预算报告、年度计划。
+# 3. 只是希望 Qwen 学会一种新说法，优先添加到 examples。
+#    例如：某位使用者习惯把“最近一阵”说成“这阵儿”。
+#
+# 普通标准时间通常不需要新增规则。例如“过去三个月”“去年”“此前 17 天”
+# 会由 JioNLP 标准通道和 Qwen 语义通道共同处理。只有时间含义由本项目人为
+# 规定，或需要特殊业务转换时，才应添加 policy。
+#
+# 二、先理解：增加案例、增加规则、修改 Python 有什么区别
+#
+# 这是维护本配置文件时最重要的判断：
+#
+# - 增加案例：提高 Qwen 正确理解一种说法的概率。
+#   优点是简单、灵活、代码不变，适合低频口语、新同义词和容易混淆的表达。
+#   但案例是给模型参考的，不是精确匹配条件，不能保证每次判断都完全相同。
+# - 增加确定性规则：固定 Python 的日期计算参数。
+#   适合高频、重要、跨度必须统一的表达，例如“最近”必须固定为 3 个月。
+#   一旦 Qwen 选择了该规则，Python 会严格按 unit、amount 和边界参数计算。
+# - 同时增加规则和案例：规则负责“怎么算”，案例负责“什么时候选这条规则”。
+#   对高频或重要表达，通常推荐两者同时增加。
+# - 修改 Python：现有 operation 或 action 无法表达新算法时才需要。
+#   例如新增“顺延一个完整季度”，不能只靠案例或 instruction 实现。
+#
+# 注意：“确定性规则保证结果固定”是指 Qwen 已正确选择该规则之后，日期计算固定。
+# 如果要求某个短语稳定命中指定规则，应同时配置规则和代表性案例并反复测试；
+# 不要让模型自行猜测配置中没有的时间跨度。
+#
+# 推荐判断流程：
+#
+# 发现一个新表达
+#   |
+#   +-- 只是已有含义的新说法或低频口语？
+#   |     -> 先增加 1～3 条 examples
+#   |
+#   +-- 时间跨度必须固定，且现有日期算法已经支持？
+#   |     -> 增加 core_policies，并补充 examples
+#   |
+#   +-- 依赖总结、预算、计划等文件业务语义？
+#   |     -> 增加 business_policies，并补充 examples
+#   |
+#   +-- 需要新的日期计算方式？
+#         -> 由开发人员先在 Python 中实现 operation 或 action，再配置规则和案例
+#
+# 典型示例：“前儿个到今儿个”
+#
+# 1. 该表达没有数字，却要求固定为 3 天，因此先建立 core_policies：
+#
+# day_before_yesterday_to_today:
+#   description: “前儿个到今儿个”等从前天到今天的三天范围
+#   operation: relative_duration
+#   unit: day
+#   amount: 3
+#   past_include_today: true
+#   priority: 100
+#
+# 2. 政策存在后，再增加引用该 policy_id 的案例：
+#
+# - input: 把前儿个到今儿个发的通知找出来
+#   expected:
+#     expression: 前儿个到今儿个
+#     semantic_type: policy
+#     direction: past
+#     policy_id: day_before_yesterday_to_today
+#
+# 3. 重启后连续测试，并测试“前儿个、今儿个、昨儿个、大前儿个”等相近说法。
+# 4. 如果选择仍不稳定，应补充有区分度的正例与反例，不要让模型猜测跨度。
+#
+# 简单记忆：
+#
+# - 低频、新说法、允许少量模型不确定性：先加案例。
+# - 高频、重要、时间跨度必须统一：规则 + 案例。
+# - 模型只能选择配置中的固定规则，或提交原文中真实出现的时长证据。
+# - 新的日期算法：必须修改 Python，配置文件不能凭空创造算法。
+#
+# 三、新增 core_policies（确定性核心规则）
+#
+# 可复制下面的模板，删除每行开头的“# ”后再填写：
+#
+# my_recent_rule:
+#   description: “最近半个月”等表达表示截至今天的过去 15 天
+#   operation: relative_duration
+#   unit: day
+#   amount: 15
+#   past_include_today: true
+#   priority: 100
+#
+# 字段说明：
+#
+# - my_recent_rule：规则 ID，必须使用唯一的英文名称，不能与其他规则重复。
+# - description：给 Qwen 阅读的自然语言说明，应写清适用表达和业务含义。
+# - operation：只能填写 current_day 或 relative_duration。
+#   - current_day：当前自然日全天，不再填写 unit、amount 和方向边界。
+#   - relative_duration：按照单位、数量和方向计算时间范围。
+# - unit：只能填写 hour、day、week、month、quarter、half_year 或 year。
+# - amount：严格正整数，且不能超过 relative_time.limits 中对应单位的上限。
+# - past_include_today：过去方向是否包含今天；不支持过去方向时不要填写。
+# - future_include_today：未来方向是否包含今天；不支持未来方向时不要填写。
+# - priority：正整数。语义冲突时，数值越大，优先级越高。
+#
+# 如果同一条规则同时支持过去和未来，可同时填写两个方向：
+#
+# my_two_way_rule:
+#   description: “这段周期”根据上下文可表示过去或未来 2 周
+#   operation: relative_duration
+#   unit: week
+#   amount: 2
+#   past_include_today: true
+#   future_include_today: true
+#   priority: 100
+#
+# 四、新增 business_policies（自然语言业务规则）
+#
+# 可复制下面的模板：
+#
+# - id: my_business_rule
+#   priority: 200
+#   action: next_complete_half_year
+#   instruction: |
+#     某类总结材料表示已经完成的统计周期。
+#     提取原文中的明确时间，并选择 my_business_rule。
+#
+# 字段说明：
+#
+# - id：唯一英文 ID，不能与 core_policies 或其他业务规则重复。
+# - action：目前只能填写：
+#   - next_complete_half_year：原时间之后的第一个完整半年。
+#   - previous_complete_half_year：原时间之前的第一个完整半年。
+# - instruction：直接写业务判断逻辑，可添加同义文件名称、适用条件和反例。
+# - priority：正整数。业务规则通常可使用 200。
+#
+# 注意：只新增 instruction 并不会创造新的日期算法。如果需要新的计算方式，
+# 例如“顺延一个完整季度”，还需要开发人员先在 Python 中实现对应 action。
+#
+# 五、新增 examples（典型案例）
+#
+# 案例用于教 Qwen 理解新说法，不直接保存最终日期。可复制下面的模板：
+#
+# - input: 最近半个月发布了哪些文件
+#   expected:
+#     expression: 最近半个月
+#     semantic_type: policy
+#     direction: past
+#     policy_id: my_recent_rule
+#
+# 常用 semantic_type：
+#
+# - policy：引用 core_policies，必须填写有效的 policy_id。
+# - business_transform：引用 business_policies，必须填写有效的 policy_id。
+# - explicit：明确年月日、季度、半年或时间范围，交给 JioNLP 解析。
+# - relative：原文含明确或模糊时长，需要填写 duration_text 和 include_today。
+#   duration_text 必须逐字来自 expression，例如“两周”，不能填写模型猜测的数字。
+# - not_time：文字看起来像时间，但在当前语境中不是时间。
+#
+# relative 案例示例：
+#
+# - input: 接下来两周安排哪些会议
+#   expected:
+#     expression: 接下来两周
+#     semantic_type: relative
+#     direction: future
+#     duration_text: 两周
+#     include_today: true
+#
+# not_time 反例示例：
+#
+# - input: 查询离我最近的营业部
+#   expected:
+#     expression: 最近
+#     semantic_type: not_time
+#     direction: unknown
+#
+# 案例要求：
+#
+# - expression 必须逐字出现在 input 中，不能改写或补造。
+# - direction 只能填写 past、future、current 或 unknown。
+# - 新增同义说法时，通常只需增加 1～3 条有代表性的正例和反例。
+# - 一句话包含多个时间段时，应让 expected 对应一个时间表达；可再增加相似案例。
+#
+# 六、修改 relative_time（统一参数）
+#
+# - unit_aliases：时间单位及中文别名，用于核验“几周、若干个月”等原文证据。
+# - fuzzy_amounts：设置“几天、几周、几个月”等模糊数量的默认跨度。
+# - limits：设置从原文解析出的最终数量上限，fuzzy_amounts 不能超过对应 limits。
+# - delayed_open_window_months：开放区间（如“某日期以后”）默认收敛的月数。
+# - relative_year_offsets：设置“去年、明年”等词相对当前年份的偏移量。
+#
+# relative 的单位和数量不由 Qwen 直接提供：Qwen 只返回原文中的 duration_text，
+# Python 再通过 JioNLP 或 fuzzy_amounts 得到单位和数量。不要在 examples 的
+# relative 候选中添加 unit、amount；程序会把这些未知字段判为无效。
+#
+# 七、推荐的日常维护流程
+#
+# 1. 保存用户原始输入、当前错误输出和期望输出，不要只记录一个关键词。
+# 2. 判断问题属于“模型没理解”还是“日期算错了”：
+#    - 模型选错 semantic_type、direction 或 policy_id：优先补案例或业务说明。
+#    - 模型语义正确，但最终日期跨度错误：检查 core_policies 和 relative_time。
+#    - 配置中没有需要的 operation 或 action：交给开发人员修改 Python。
+# 3. 低频新说法先增加 1～3 条有区分度的案例，不要立即添加大量规则。
+# 4. 为重要表达同时准备：
+#    - 正例：应该命中什么；
+#    - 方向对照：过去和未来语境分别是什么；
+#    - 反例：相同词语在什么情况下不是时间。
+# 5. 重启程序，至少重复测试 3 次，再测试 2～3 条相近但未写入案例的说法。
+# 6. 如果案例已经稳定，停止添加；如果仍不稳定，再升级为规则或 Python 处理。
+# 7. 删除失效规则时，同时检查引用该 policy_id 的 examples，避免启动校验失败。
+#
+# 八、常见误区和排查方法
+#
+# 误区 1：每遇到一个同义词就新增一条 core_policies。
+# 处理：同一时间含义的新说法优先共用已有 policy_id，只增加代表性案例。
+#
+# 误区 2：认为增加一个案例就能百分之百保证输出。
+# 处理：案例影响模型判断概率；必须准确的高频表达应使用规则 + 案例，并通过
+# 正例、方向对照和反例验证模型是否能稳定选择规则。
+#
+# 误区 3：只增加规则，不增加案例。
+# 处理：Python 虽然知道如何计算，但 Qwen 可能不知道什么时候选择新规则。
+#
+# 误区 4：在 examples 中填写随当前日期变化的最终起止时间。
+# 处理：案例只写标准语义，不写“2026-07-24”这类随日期变化的最终结果。
+#
+# 误区 5：为了新算法复用含义不相符的 action。
+# 处理：如果没有合适 action，应先实现新动作；不要让规则名称和实际计算不一致。
+#
+# 误区 6：一次增加大量相似案例。
+# 处理：优先选择差异明显的正例、方向对照和反例。案例过多会增加 Prompt 长度，
+# 还可能让模型更难区分边界。
+#
+# 排查顺序：
+#
+# 1. 程序启动失败：检查 YAML 缩进、字段拼写、ID 冲突和案例引用。
+# 2. 输出为空：检查 Qwen 是否返回候选、expression 是否逐字来自原文。
+# 3. 时间方向错误：补充过去/未来对照案例，检查 direction_guidance。
+# 4. 时间跨度错误：检查 duration_text、include_today、fuzzy_amounts 和对应核心规则。
+# 5. 业务转换错误：检查 business_policies 的 policy_id 和 action。
+# 6. 修改后没有变化：确认已经保存配置并重启程序。
+#
+# 九、修改后的检查步骤
+#
+# 1. 保持 YAML 缩进为 2 个空格，不要使用 Tab。
+# 2. 确认 ID 唯一、布尔值使用 true/false、英文枚举没有拼写错误。
+# 3. 保存文件并执行以下命令检查配置：
+#
+#    python -c "import semantic_time_extractor as m; m.load_rule_config(m.CONFIG_PATH); print('配置正确')"
+#
+# 4. 看到“配置正确”后，重启 semantic_time_extractor.py。
+# 5. 使用新增规则的正例、方向对照、反例和容易混淆的说法分别测试。
+# 6. 如果提示 Prompt 超长，减少重复案例；不要直接增大 max_chars 掩盖问题。
+
+version: 1
+
+prompt_limits:
+  max_chars: 12000
+  max_examples: 30
+
+relative_time:
+  allowed_units: [hour, day, week, month, quarter, half_year, year]
+  unit_aliases:
+    hour: [小时, 时, 钟头]
+    day: [天, 日]
+    week: [周, 星期, 礼拜]
+    month: [个月, 月]
+    quarter: [季度, 季]
+    half_year: [半年]
+    year: [年]
+  fuzzy_amounts:
+    day: 7
+    week: 4
+    month: 3
+    quarter: 2
+    half_year: 1
+    year: 3
+  limits:
+    hour: 87600
+    day: 36500
+    week: 5200
+    month: 1200
+    quarter: 400
+    half_year: 200
+    year: 100
+  delayed_open_window_months: 3
+  relative_year_offsets:
+    前年: -2
+    去年: -1
+    今年: 0
+    明年: 1
+    后年: 2
+
+core_policies:
+  latest:
+    description: “最新”表示当前日期全天
+    operation: current_day
+    priority: 1000
+
+  recent_three_months:
+    description: 未明确数量的“最近、近期、近来、近段时间”等当前附近范围
+    operation: relative_duration
+    unit: month
+    amount: 3
+    past_include_today: true
+    future_include_today: false
+    priority: 100
+
+  past_period:
+    description: “过去一段时间、前面一段时期”等截至当前的过去范围
+    operation: relative_duration
+    unit: month
+    amount: 3
+    past_include_today: true
+    priority: 100
+
+  future_three_months:
+    description: “未来、今后、短期内”等从明天开始的未来范围
+    operation: relative_duration
+    unit: month
+    amount: 3
+    future_include_today: false
+    priority: 100
+
+  next_three_months:
+    description: “接下来、接下去”等从今天开始的未来范围
+    operation: relative_duration
+    unit: month
+    amount: 3
+    future_include_today: true
+    priority: 100
+
+  recent_period:
+    description: “最近一阵子”等当前附近的一个月范围
+    operation: relative_duration
+    unit: month
+    amount: 1
+    past_include_today: true
+    future_include_today: false
+    priority: 100
+
+  past_short_period:
+    description: “过去一阵子”等截至当前的过去一个月
+    operation: relative_duration
+    unit: month
+    amount: 1
+    past_include_today: true
+    priority: 100
+
+  future_short_period:
+    description: “未来一阵子、今后一阵子”等从明天开始的未来一个月
+    operation: relative_duration
+    unit: month
+    amount: 1
+    future_include_today: false
+    priority: 100
+
+  next_short_period:
+    description: “接下来一阵子、接下来的日子”等从今天开始的未来一个月
+    operation: relative_duration
+    unit: month
+    amount: 1
+    future_include_today: true
+    priority: 100
+
+  this_period:
+    description: “这阵子、这段时间、这段日子”等当前附近的一个月
+    operation: relative_duration
+    unit: month
+    amount: 1
+    past_include_today: true
+    future_include_today: true
+    priority: 100
+
+  previous_short_period:
+    description: “前阵子、前段时间”等不含今天的此前一个月
+    operation: relative_duration
+    unit: month
+    amount: 1
+    past_include_today: false
+    priority: 100
+
+  these_days:
+    description: “这些天、这些日子、这几天”等当前附近七天
+    operation: relative_duration
+    unit: day
+    amount: 7
+    past_include_today: true
+    future_include_today: true
+    priority: 100
+
+  recent_days:
+    description: “近日、近些日子、近几天”等最近七天
+    operation: relative_duration
+    unit: day
+    amount: 7
+    past_include_today: true
+    future_include_today: false
+    priority: 100
+
+  previous_days:
+    description: “前些天、前些日子、前几天”等不含今天的此前七天
+    operation: relative_duration
+    unit: day
+    amount: 7
+    past_include_today: false
+    priority: 100
+
+  recent_years:
+    description: “近年来、这些年、近些年”等截至当前的最近三年
+    operation: relative_duration
+    unit: year
+    amount: 3
+    past_include_today: true
+    priority: 100
+
+  previous_years:
+    description: “前些年、前几年”等不含今天的此前三年
+    operation: relative_duration
+    unit: year
+    amount: 3
+    past_include_today: false
+    priority: 100
+
+  day_before_yesterday_to_today:
+    description: “前儿个到今儿个”等从前天到今天的三天范围
+    operation: relative_duration
+    unit: day
+    amount: 3
+    past_include_today: true
+    priority: 100
+
+business_policies:
+  - id: summary
+    priority: 200
+    action: next_complete_half_year
+    instruction: |
+      工作总结、年度总结、年终总结、总结报告、述职报告、工作年报、年度报告、
+      决算、财务报告、审计报告、绩效报告和考核总结等，表示已经完成的统计周期。
+      提取原文中的年份、半年、季度或其他明确时间，并选择 summary。
+
+  - id: budget
+    priority: 200
+    action: previous_complete_half_year
+    instruction: |
+      预算报告、预算草案、预算方案、预算说明、预算编制报告、年度预算、
+      财务预算、经营预算、投资预算、资金预算和采购预算等，依据此前统计周期编制。
+      提取原文中的年份、半年、季度或其他明确时间，并选择 budget。
+
+  - id: plan
+    priority: 200
+    action: previous_complete_half_year
+    instruction: |
+      年度工作计划、经营计划、投资计划、采购计划、实施方案、工作要点和
+      年度目标任务等，依据此前统计周期制定。提取原文中的明确时间并选择 plan。
+
+direction_guidance:
+  future_action_clues: [准备, 将, 预计, 拟, 打算, 计划, 即将, 后续]
+  completed_action_clues: [发布了, 已有, 发生了, 完成了, 已发布, 已完成]
+  past_query_clues: [有什么, 有哪些, 有没有, 查一下, 回顾]
+  non_time_examples: [距离最近, 离我最近, 未来科技公司, 最新型号]
+  instruction: |
+    表达自身有明确方向时优先采用表达方向；否则结合动作语境判断。
+    “准备、将、拟、预计、计划”等通常表示未来，“发布了、完成了、已有”等
+    通常表示过去。空间距离、公司名、产品属性中的相同词语不是时间。
+
+examples:
+  - input: 最新有什么文件
+    expected:
+      expression: 最新
+      semantic_type: policy
+      direction: current
+      policy_id: latest
+
+  - input: 最近有什么新文件
+    expected:
+      expression: 最近
+      semantic_type: policy
+      direction: past
+      policy_id: recent_three_months
+
+  - input: 近期准备发布哪些制度
+    expected:
+      expression: 近期
+      semantic_type: policy
+      direction: future
+      policy_id: recent_three_months
+
+  - input: 过去一段时间发布了什么
+    expected:
+      expression: 过去一段时间
+      semantic_type: policy
+      direction: past
+      policy_id: past_period
+
+  - input: 今后有哪些安排
+    expected:
+      expression: 今后
+      semantic_type: policy
+      direction: future
+      policy_id: future_three_months
+
+  - input: 接下来有什么会议
+    expected:
+      expression: 接下来
+      semantic_type: policy
+      direction: future
+      policy_id: next_three_months
+
+  - input: 这几天发布了哪些公告
+    expected:
+      expression: 这几天
+      semantic_type: policy
+      direction: past
+      policy_id: these_days
+
+  - input: 这几天准备发布哪些公告
+    expected:
+      expression: 这几天
+      semantic_type: policy
+      direction: future
+      policy_id: these_days
+
+  - input: 前几年出台了哪些制度
+    expected:
+      expression: 前几年
+      semantic_type: policy
+      direction: past
+      policy_id: previous_years
+
+  - input: 这两年有什么关于铁矿石的文件
+    expected:
+      expression: 这两年
+      semantic_type: relative
+      direction: past
+      duration_text: 两年
+      include_today: true
+
+  - input: 接下来两周有什么安排
+    expected:
+      expression: 接下来两周
+      semantic_type: relative
+      direction: future
+      duration_text: 两周
+      include_today: true
+
+  - input: 2025年上半年工作总结
+    expected:
+      expression: 2025年上半年
+      semantic_type: business_transform
+      direction: past
+      policy_id: summary
+
+  - input: 2025年的预算报告
+    expected:
+      expression: 2025年
+      semantic_type: business_transform
+      direction: past
+      policy_id: budget
+
+  - input: 2025年度工作计划
+    expected:
+      expression: 2025年
+      semantic_type: business_transform
+      direction: future
+      policy_id: plan
+
+  - input: 去年11月到2月有什么文件
+    expected:
+      expression: 去年11月到2月
+      semantic_type: explicit
+      direction: past
+
+  - input: 离我最近的营业部
+    expected:
+      expression: 最近
+      semantic_type: not_time
+      direction: unknown
+
+  - input: 把前儿个到今儿个发的通知找出来
+    expected:
+      expression: 前儿个到今儿个
+      semantic_type: policy
+      direction: past
+      policy_id: day_before_yesterday_to_today
