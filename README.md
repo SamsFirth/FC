@@ -6,6 +6,7 @@
 
 - `semantic_time_extractor.py`：语义识别、证据校验、日期计算和交互输入。
 - `semantic_time_rules.yaml`：核心时间政策、业务政策、方向提示和典型案例。
+- `confidence_calculator.py`：根据抽取时间和文件业务日期计算单个时间置信度。
 - `start_vllm.sh`：启动本地 Qwen vLLM 服务。
 
 `time_extractor.py` 是旧版实现，仅作为历史版本保留。
@@ -56,3 +57,19 @@ SEMANTIC_TIME_RULES_CONFIG=/absolute/path/rules.yaml \
 例如，“最新”表示当前自然日全天；“这两天”采用原文明示的两天，而“这几天”采用配置中的七天。
 
 配置文件开头提供了新增、修改和删除规则的详细说明。
+
+## 时间置信度
+
+置信度程序独立运行，不依赖 Qwen、vLLM 或 JioNLP：
+
+```bash
+python confidence_calculator.py
+```
+
+所有日期统一使用 8 位 `YYYYMMDD`。程序接收一个或多个抽取时间段、生效日期、
+失效日期和发布日期，并只输出一个 `0～1` 的置信度数值。
+
+- 有完整有效期时，按抽取区间与有效期的重合比例评分。
+- 没有有效期时，按发布日期位置或 365 天半衰期进行衰减。
+- 多个时间段先合并，再按区间天数加权平均。
+- 抽取为空时，已失效文件得 `0`；未失效文件按发布时间新旧评分。
