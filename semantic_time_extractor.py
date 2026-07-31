@@ -1121,6 +1121,23 @@ def _normalize_time_span_result(
     return start.strftime(DATETIME_FORMAT), end.strftime(DATETIME_FORMAT)
 
 
+QUARTER_ALIAS_PATTERN = re.compile(
+    r"(?<![A-Za-z0-9])(?:(\d{4})\s*年?\s*)?"
+    r"Q([1-4])(?![A-Za-z0-9]|\s*季度)",
+    re.IGNORECASE,
+)
+
+
+def normalize_quarter_aliases(expression: str) -> str:
+    """将 JioNLP 不支持的 Q1～Q4 缩写转换为标准季度表达。"""
+
+    def replacement(match: re.Match[str]) -> str:
+        year = f"{match.group(1)}年" if match.group(1) else ""
+        return f"{year}第{match.group(2)}季度"
+
+    return QUARTER_ALIAS_PATTERN.sub(replacement, expression)
+
+
 def parse_explicit_expression(
     expression: str,
     base_timestamp: float,
@@ -1128,7 +1145,8 @@ def parse_explicit_expression(
     open_window_months: int,
 ) -> tuple[str, str]:
     """调用 JioNLP 解析明确表达，并规范化时间范围。"""
-    result = parser(expression, time_base=base_timestamp)
+    normalized = normalize_quarter_aliases(expression)
+    result = parser(normalized, time_base=base_timestamp)
     return _normalize_time_span_result(result, open_window_months)
 
 
@@ -1307,6 +1325,7 @@ def _execute_explicit(
         base_time.year,
         config.relative_year_offsets,
     )
+    resolved = normalize_quarter_aliases(resolved)
     value = parse_explicit_expression(
         resolved,
         base_timestamp,
