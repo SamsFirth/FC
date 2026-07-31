@@ -1,267 +1,242 @@
-# 语义优先时间提取规则
+# 语义时间规则配置说明
 #
-# core_policies：由 Python 确定性执行，开发人员维护计算参数。
-# business_policies：由 Qwen 理解自然语言语义，业务人员可直接修改 instruction。
-# examples：用输入和标准语义帮助 Qwen 举一反三，不写死随日期变化的最终结果。
-# 修改后重启 semantic_time_extractor.py 生效。
+# 修改本文件后，需要重新启动 semantic_time_extractor.py 才会生效。
+# 所有缩进统一使用 2 个空格，不要使用 Tab。
 #
 # =============================================================================
-# 新增或修改规则教程
+# 1. 程序如何使用本配置
 # =============================================================================
 #
-# 一、先判断规则应放在哪里
+# 用户文本
+#   ↓
+# Qwen 根据规则说明和 examples 输出标准语义候选
+#   ↓
+# Python 校验候选并应用 core_policies、business_policies 或 not_time 否决
+#   ↓
+# JioNLP 与 Python 计算最终时间范围
 #
-# 1. 能用固定参数直接计算时间的规则，添加到 core_policies。
-#    例如：“最近”固定表示过去 3 个月，“这几天”固定表示 7 天。
-# 2. 需要结合文件名称或业务语义判断的规则，添加到 business_policies。
-#    例如：工作总结、预算报告、年度计划。
-# 3. 只是希望 Qwen 学会一种新说法，优先添加到 examples。
-#    例如：某位使用者习惯把“最近一阵”说成“这阵儿”。
+# Qwen 负责判断“是什么时间语义”，不负责计算最终日期。
+# Python 只执行配置中已经支持的 operation 和 action。
 #
-# 普通标准时间通常不需要新增规则。例如“过去三个月”“去年”“此前 17 天”
-# 会由 JioNLP 标准通道和 Qwen 语义通道共同处理。只有时间含义由本项目人为
-# 规定，或需要特殊业务转换时，才应添加 policy。
+# =============================================================================
+# 2. 顶层配置速查
+# =============================================================================
 #
-# 二、先理解：增加案例、增加规则、修改 Python 有什么区别
+# prompt_limits
+#   限制生成 Prompt 的最大字符数和最多使用的案例数。
 #
-# 这是维护本配置文件时最重要的判断：
+# relative_time
+#   定义时间单位别名、模糊数量默认值、安全上限和相对年份偏移。
 #
-# - 增加案例：提高 Qwen 正确理解一种说法的概率。
-#   优点是简单、灵活、代码不变，适合低频口语、新同义词和容易混淆的表达。
-#   但案例是给模型参考的，不是精确匹配条件，不能保证每次判断都完全相同。
-# - 增加确定性规则：固定 Python 的日期计算参数。
-#   适合高频、重要、跨度必须统一的表达，例如“最近”必须固定为 3 个月。
-#   一旦 Qwen 选择了该规则，Python 会严格按 unit、amount 和边界参数计算。
-# - 同时增加规则和案例：规则负责“怎么算”，案例负责“什么时候选这条规则”。
-#   对高频或重要表达，通常推荐两者同时增加。
-# - 修改 Python：现有 operation 或 action 无法表达新算法时才需要。
-#   例如新增“顺延一个完整季度”，不能只靠案例或 instruction 实现。
+# core_policies
+#   固定时间范围规则。例如：“最近”固定为过去 3 个月。
 #
-# 注意：“确定性规则保证结果固定”是指 Qwen 已正确选择该规则之后，日期计算固定。
-# 如果要求某个短语稳定命中指定规则，应同时配置规则和代表性案例并反复测试；
-# 不要让模型自行猜测配置中没有的时间跨度。
+# business_policies
+#   业务时间转换规则。例如：总结类时间转换到之后的完整半年。
 #
-# 推荐判断流程：
+# ignored_time_contexts
+#   非查询时间语境。例如：文件名、编号或版本号中的日期。
 #
-# 发现一个新表达
-#   |
-#   +-- 只是已有含义的新说法或低频口语？
-#   |     -> 先增加 1～3 条 examples
-#   |
-#   +-- 时间跨度必须固定，且现有日期算法已经支持？
-#   |     -> 增加 core_policies，并补充 examples
-#   |
-#   +-- 依赖总结、预算、计划等文件业务语义？
-#   |     -> 增加 business_policies，并补充 examples
-#   |
-#   +-- 需要新的日期计算方式？
-#         -> 由开发人员先在 Python 中实现 operation 或 action，再配置规则和案例
+# direction_guidance
+#   帮助 Qwen 判断过去、未来以及非时间语境。
 #
-# 典型示例：“前儿个到今儿个”
+# examples
+#   给 Qwen 的典型案例。案例影响语义判断，不直接计算日期。
 #
-# 1. 该表达没有数字，却要求固定为 3 天，因此先建立 core_policies：
+# =============================================================================
+# 3. 新需求应该改哪里
+# =============================================================================
 #
-# day_before_yesterday_to_today:
-#   description: “前儿个到今儿个”等从前天到今天的三天范围
-#   operation: relative_duration
-#   unit: day
-#   amount: 3
-#   past_include_today: true
-#   priority: 100
+# - 只是已有含义的新说法：优先增加 1～3 条 examples。
+# - 时间跨度必须固定：增加 core_policies，并补充 examples。
+# - 总结、预算、计划等业务转换：增加 business_policies，并补充 examples。
+# - 日期只是文件名或编号的一部分：增加 ignored_time_contexts 和正反案例。
+# - 需要新的计算方式：先由开发人员在 Python 中实现 operation 或 action。
 #
-# 2. 政策存在后，再增加引用该 policy_id 的案例：
+# “过去三个月”“去年”“此前 17 天”等标准时间一般不需要新增规则。
 #
-# - input: 把前儿个到今儿个发的通知找出来
-#   expected:
-#     expression: 前儿个到今儿个
-#     semantic_type: policy
-#     direction: past
-#     policy_id: day_before_yesterday_to_today
+# =============================================================================
+# 4. YAML 写法速查
+# =============================================================================
 #
-# 3. 重启后连续测试，并测试“前儿个、今儿个、昨儿个、大前儿个”等相近说法。
-# 4. 如果选择仍不稳定，应补充有区分度的正例与反例，不要让模型猜测跨度。
+# - `key: value`：普通字段。
+# - `-`：数组中的一项。
+# - `true` / `false`：布尔值，只能小写。
+# - `>`：多行文字折叠为一行，适合短 instruction。
+# - `|`：保留多行文字的换行，适合分段 instruction。
+# - 纯数字字符串建议加引号，例如 expression: "20250803"。
+# - 英文 ID 必须唯一，不能包含空格。
 #
-# 简单记忆：
+# =============================================================================
+# 5. relative_time 字段
+# =============================================================================
 #
-# - 低频、新说法、允许少量模型不确定性：先加案例。
-# - 高频、重要、时间跨度必须统一：规则 + 案例。
-# - 模型只能选择配置中的固定规则，或提交原文中真实出现的时长证据。
-# - 新的日期算法：必须修改 Python，配置文件不能凭空创造算法。
+# allowed_units
+#   [固定枚举] hour、day、week、month、quarter、half_year、year。
 #
-# 三、新增 core_policies（确定性核心规则）
+# unit_aliases
+#   [可修改内容] 每个单位的中文别名；同一个别名不能属于多个单位。
 #
-# 可复制下面的模板，删除每行开头的“# ”后再填写：
+# fuzzy_amounts
+#   [可修改数值] “几天、几个月”等模糊数量的默认跨度。
+#
+# limits
+#   [安全参数] 各单位允许的最大数量，fuzzy_amounts 不能超过它。
+#
+# delayed_open_window_months
+#   [可修改数值] “某日期以后”等开放区间默认收敛的月数。
+#
+# relative_year_offsets
+#   [可修改映射] “去年、明年”等相对当前年份的整数偏移。
+#
+# relative 案例只填写原文 duration_text，不填写 unit 或 amount。Python 会根据
+# JioNLP、unit_aliases 和 fuzzy_amounts 得到最终单位与数量。
+#
+# =============================================================================
+# 6. core_policies 字段
+# =============================================================================
+#
+# 规则 ID
+#   [自由填写] 唯一英文名称，例如 recent_three_months。
+#
+# description
+#   [自由填写] 给 Qwen 阅读的适用表达和业务含义。
+#
+# operation
+#   [固定枚举] 只能填写：
+#   - current_day：输出当前日期全天，不填写 unit、amount 和方向边界。
+#   - relative_duration：按 unit、amount 和方向边界计算滚动范围。
+#
+# unit
+#   [固定枚举] 只能从 allowed_units 中选择；current_day 不填写。
+#
+# amount
+#   [可修改数值] 严格正整数，不能超过对应 limits。
+#
+# past_include_today / future_include_today
+#   [固定格式] true 或 false。分别表示过去/未来方向是否包含今天。
+#   至少支持一个方向；不支持的方向不要填写。
+#
+# priority
+#   [可修改数值] 严格正整数。冲突时数值越大，优先级越高。
+#
+# 模板：
 #
 # my_recent_rule:
-#   description: “最近半个月”等表达表示截至今天的过去 15 天
+#   description: “最近半个月”表示截至今天的过去 15 天
 #   operation: relative_duration
 #   unit: day
 #   amount: 15
 #   past_include_today: true
 #   priority: 100
 #
-# 字段说明：
+# =============================================================================
+# 7. business_policies 字段
+# =============================================================================
 #
-# - my_recent_rule：规则 ID，必须使用唯一的英文名称，不能与其他规则重复。
-# - description：给 Qwen 阅读的自然语言说明，应写清适用表达和业务含义。
-# - operation：只能填写 current_day 或 relative_duration。
-#   - current_day：当前自然日全天，不再填写 unit、amount 和方向边界。
-#   - relative_duration：按照单位、数量和方向计算时间范围。
-# - unit：只能填写 hour、day、week、month、quarter、half_year 或 year。
-# - amount：严格正整数，且不能超过 relative_time.limits 中对应单位的上限。
-# - past_include_today：过去方向是否包含今天；不支持过去方向时不要填写。
-# - future_include_today：未来方向是否包含今天；不支持未来方向时不要填写。
-# - priority：正整数。语义冲突时，数值越大，优先级越高。
+# id
+#   [自由填写] 唯一英文名称，不能与其他核心或业务规则 ID 重复。
 #
-# 如果同一条规则同时支持过去和未来，可同时填写两个方向：
+# priority
+#   [可修改数值] 严格正整数。当前业务转换规则通常使用 200。
 #
-# my_two_way_rule:
-#   description: “这段周期”根据上下文可表示过去或未来 2 周
-#   operation: relative_duration
-#   unit: week
-#   amount: 2
-#   past_include_today: true
-#   future_include_today: true
-#   priority: 100
+# action
+#   [固定枚举] 不能自由创造，目前只能填写：
+#   - next_complete_half_year：原时间之后的第一个完整半年。
+#     例：2025 年全年 → 2026 年上半年。
+#   - previous_complete_half_year：原时间之前的第一个完整半年。
+#     例：2025 年全年 → 2024 年下半年。
 #
-# 四、新增 business_policies（自然语言业务规则）
+# instruction
+#   [自由填写] 给 Qwen 阅读的自然语言说明，写清：
+#   1. 哪些文件或表达适用；
+#   2. 它代表什么业务语义；
+#   3. 应提取哪段原文时间；
+#   4. 应选择哪个规则 ID。
 #
-# 可复制下面的模板：
+# 模板：
 #
 # - id: my_business_rule
 #   priority: 200
 #   action: next_complete_half_year
 #   instruction: |
-#     某类总结材料表示已经完成的统计周期。
+#     某类材料表示已经完成的统计周期。
 #     提取原文中的明确时间，并选择 my_business_rule。
 #
-# 字段说明：
+# 只修改 instruction 不会创造新的日期算法。需要新 action 时必须修改 Python。
 #
-# - id：唯一英文 ID，不能与 core_policies 或其他业务规则重复。
-# - action：目前只能填写：
-#   - next_complete_half_year：原时间之后的第一个完整半年。
-#   - previous_complete_half_year：原时间之前的第一个完整半年。
-# - instruction：直接写业务判断逻辑，可添加同义文件名称、适用条件和反例。
-# - priority：正整数。业务规则通常可使用 200。
+# =============================================================================
+# 8. ignored_time_contexts 字段
+# =============================================================================
 #
-# 注意：只新增 instruction 并不会创造新的日期算法。如果需要新的计算方式，
-# 例如“顺延一个完整季度”，还需要开发人员先在 Python 中实现对应 action。
+# id
+#   [自由填写] 唯一英文名称。
 #
-# 五、新增 examples（典型案例）
+# instruction
+#   [自由填写] 说明什么情况下“看起来像时间”的文字不是查询时间。
+#   应写通用语义条件，不要罗列大量文件名正则或全部扩展名。
 #
-# 案例用于教 Qwen 理解新说法，不直接保存最终日期。可复制下面的模板：
+# 模板：
 #
-# - input: 最近半个月发布了哪些文件
-#   expected:
-#     expression: 最近半个月
-#     semantic_type: policy
-#     direction: past
-#     policy_id: my_recent_rule
+# - id: my_ignored_context
+#   instruction: >
+#     日期仅作为某类编号的一部分时标记为 not_time；正文查询日期仍正常提取。
 #
-# 常用 semantic_type：
+# 新增后建议同时添加 2～5 条差异明显的正例和反例。
 #
-# - policy：引用 core_policies，必须填写有效的 policy_id。
-# - business_transform：引用 business_policies，必须填写有效的 policy_id。
-# - explicit：明确年月日、季度、半年或时间范围，交给 JioNLP 解析。
-# - relative：原文含明确或模糊时长，需要填写 duration_text 和 include_today。
-#   duration_text 必须逐字来自 expression，例如“两周”，不能填写模型猜测的数字。
-# - not_time：文字看起来像时间，但在当前语境中不是时间。
+# =============================================================================
+# 9. examples 字段
+# =============================================================================
 #
-# relative 案例示例：
+# input
+#   [自由填写] 完整用户输入。
 #
-# - input: 接下来两周安排哪些会议
-#   expected:
-#     expression: 接下来两周
-#     semantic_type: relative
-#     direction: future
-#     duration_text: 两周
-#     include_today: true
+# expected.expression
+#   [必须来自原文] 不能改写、补造或填写最终日期。
 #
-# not_time 反例示例：
+# expected.semantic_type
+#   [固定枚举] 只能填写：
+#   - explicit：明确年月日、季度、半年或范围，交给 JioNLP 解析。
+#   - relative：原文含明确或模糊时长。
+#   - policy：引用 core_policies。
+#   - business_transform：引用 business_policies。
+#   - not_time：当前语境中不是查询时间。
 #
-# - input: 查询离我最近的营业部
-#   expected:
-#     expression: 最近
-#     semantic_type: not_time
-#     direction: unknown
+# expected.direction
+#   [固定枚举] past、future、current 或 unknown。
 #
-# 案例要求：
+# 其他字段：
+# - policy_id：policy 或 business_transform 使用，必须引用已有规则 ID。
+# - duration_text：relative 使用，必须是 expression 中的连续原文。
+# - include_today：relative 使用，只能是 true 或 false。
+# - action：通常不用填写，由 business_policies 的 action 决定。
 #
-# - expression 必须逐字出现在 input 中，不能改写或补造。
-# - direction 只能填写 past、future、current 或 unknown。
-# - 新增同义说法时，通常只需增加 1～3 条有代表性的正例和反例。
-# - 一句话包含多个时间段时，应让 expected 对应一个时间表达；可再增加相似案例。
+# 具体写法可直接参考文件底部现有 examples。
+# 一句话含多个时间表达时，可使用相同 input 添加多条 expected 案例。
+# 案例是模型参考，不是精确匹配；重要规则应同时配置规则和正反案例。
 #
-# 六、修改 relative_time（统一参数）
+# =============================================================================
+# 10. 修改、检查和排错
+# =============================================================================
 #
-# - unit_aliases：时间单位及中文别名，用于核验“几周、若干个月”等原文证据。
-# - fuzzy_amounts：设置“几天、几周、几个月”等模糊数量的默认跨度。
-# - limits：设置从原文解析出的最终数量上限，fuzzy_amounts 不能超过对应 limits。
-# - delayed_open_window_months：开放区间（如“某日期以后”）默认收敛的月数。
-# - relative_year_offsets：设置“去年、明年”等词相对当前年份的偏移量。
-#
-# relative 的单位和数量不由 Qwen 直接提供：Qwen 只返回原文中的 duration_text，
-# Python 再通过 JioNLP 或 fuzzy_amounts 得到单位和数量。不要在 examples 的
-# relative 候选中添加 unit、amount；程序会把这些未知字段判为无效。
-#
-# 七、推荐的日常维护流程
-#
-# 1. 保存用户原始输入、当前错误输出和期望输出，不要只记录一个关键词。
-# 2. 判断问题属于“模型没理解”还是“日期算错了”：
-#    - 模型选错 semantic_type、direction 或 policy_id：优先补案例或业务说明。
-#    - 模型语义正确，但最终日期跨度错误：检查 core_policies 和 relative_time。
-#    - 配置中没有需要的 operation 或 action：交给开发人员修改 Python。
-# 3. 低频新说法先增加 1～3 条有区分度的案例，不要立即添加大量规则。
-# 4. 为重要表达同时准备：
-#    - 正例：应该命中什么；
-#    - 方向对照：过去和未来语境分别是什么；
-#    - 反例：相同词语在什么情况下不是时间。
-# 5. 重启程序，至少重复测试 3 次，再测试 2～3 条相近但未写入案例的说法。
-# 6. 如果案例已经稳定，停止添加；如果仍不稳定，再升级为规则或 Python 处理。
-# 7. 删除失效规则时，同时检查引用该 policy_id 的 examples，避免启动校验失败。
-#
-# 八、常见误区和排查方法
-#
-# 误区 1：每遇到一个同义词就新增一条 core_policies。
-# 处理：同一时间含义的新说法优先共用已有 policy_id，只增加代表性案例。
-#
-# 误区 2：认为增加一个案例就能百分之百保证输出。
-# 处理：案例影响模型判断概率；必须准确的高频表达应使用规则 + 案例，并通过
-# 正例、方向对照和反例验证模型是否能稳定选择规则。
-#
-# 误区 3：只增加规则，不增加案例。
-# 处理：Python 虽然知道如何计算，但 Qwen 可能不知道什么时候选择新规则。
-#
-# 误区 4：在 examples 中填写随当前日期变化的最终起止时间。
-# 处理：案例只写标准语义，不写“2026-07-24”这类随日期变化的最终结果。
-#
-# 误区 5：为了新算法复用含义不相符的 action。
-# 处理：如果没有合适 action，应先实现新动作；不要让规则名称和实际计算不一致。
-#
-# 误区 6：一次增加大量相似案例。
-# 处理：优先选择差异明显的正例、方向对照和反例。案例过多会增加 Prompt 长度，
-# 还可能让模型更难区分边界。
-#
-# 排查顺序：
-#
-# 1. 程序启动失败：检查 YAML 缩进、字段拼写、ID 冲突和案例引用。
-# 2. 输出为空：检查 Qwen 是否返回候选、expression 是否逐字来自原文。
-# 3. 时间方向错误：补充过去/未来对照案例，检查 direction_guidance。
-# 4. 时间跨度错误：检查 duration_text、include_today、fuzzy_amounts 和对应核心规则。
-# 5. 业务转换错误：检查 business_policies 的 policy_id 和 action。
-# 6. 修改后没有变化：确认已经保存配置并重启程序。
-#
-# 九、修改后的检查步骤
-#
-# 1. 保持 YAML 缩进为 2 个空格，不要使用 Tab。
-# 2. 确认 ID 唯一、布尔值使用 true/false、英文枚举没有拼写错误。
-# 3. 保存文件并执行以下命令检查配置：
+# 推荐步骤：
+# 1. 保存原始输入、错误输出和期望输出。
+# 2. 选择应修改的配置区，并增加有区分度的正例与反例。
+# 3. 保存后执行配置检查：
 #
 #    python -c "import semantic_time_extractor as m; m.load_rule_config(m.CONFIG_PATH); print('配置正确')"
 #
-# 4. 看到“配置正确”后，重启 semantic_time_extractor.py。
-# 5. 使用新增规则的正例、方向对照、反例和容易混淆的说法分别测试。
-# 6. 如果提示 Prompt 超长，减少重复案例；不要直接增大 max_chars 掩盖问题。
+# 4. 看到“配置正确”后，重新启动 semantic_time_extractor.py。
+# 5. 重复测试新增案例，并测试 2～3 条未写入配置的相近表达。
+#
+# 常见问题：
+# - 启动失败：检查缩进、字段名、ID 冲突和固定枚举拼写。
+# - 输出为空：检查 expression 是否来自原文，Qwen 是否返回有效候选。
+# - 方向错误：检查 direction_guidance，并增加过去/未来对照案例。
+# - 跨度错误：检查 core_policies、duration_text 和 relative_time。
+# - 业务转换错误：检查 policy_id 和 action。
+# - 文件名日期被提取：检查 ignored_time_contexts，并补充正反案例。
+# - Prompt 超长：删除重复案例，不要直接扩大 max_chars 掩盖问题。
 
 version: 1
 
@@ -465,6 +440,14 @@ business_policies:
       年度工作计划、经营计划、投资计划、采购计划、实施方案、工作要点和
       年度目标任务等，依据此前统计周期制定。提取原文中的明确时间并选择 plan。
 
+ignored_time_contexts:
+  - id: filename_date
+    instruction: >
+      日期仅作为文件名称、标题、编号、版本号或附件名的一部分时，不作为查询时间，
+      必须标记为 not_time。文件名可能带书名号、引号、扩展名、下划线、连接符，
+      也可能直接与文字相连；正文中用于限定查询范围、发布时间或截止时间的日期
+      仍应正常提取。
+
 direction_guidance:
   future_action_clues: [准备, 将, 预计, 拟, 打算, 计划, 即将, 后续]
   completed_action_clues: [发布了, 已有, 发生了, 完成了, 已发布, 已完成]
@@ -594,3 +577,57 @@ examples:
       semantic_type: policy
       direction: past
       policy_id: day_before_yesterday_to_today
+
+  - input: 查询《铁矿石业务通知20250803》
+    expected:
+      expression: "20250803"
+      semantic_type: not_time
+      direction: unknown
+
+  - input: 查一下FC_20250803_v2.pdf
+    expected:
+      expression: "20250803"
+      semantic_type: not_time
+      direction: unknown
+
+  - input: 查询截至20250803发布的文件
+    expected:
+      expression: "20250803"
+      semantic_type: explicit
+      direction: past
+
+  - input: 查询2025年8月发布的《铁矿石业务通知20250803》
+    expected:
+      expression: 2025年8月
+      semantic_type: explicit
+      direction: past
+
+  - input: 查询2025年8月发布的《铁矿石业务通知20250803》
+    expected:
+      expression: "20250803"
+      semantic_type: not_time
+      direction: unknown
+
+  - input: 查一下今年上半年发布的铁矿石相关制度，《铁矿石业务管理办法20250315》这个文件也一起看看
+    expected:
+      expression: 今年上半年
+      semantic_type: explicit
+      direction: past
+
+  - input: 查一下今年上半年发布的铁矿石相关制度，《铁矿石业务管理办法20250315》这个文件也一起看看
+    expected:
+      expression: "20250315"
+      semantic_type: not_time
+      direction: unknown
+
+  - input: 把《焦煤交割业务指引_20241231_正式版.pdf》找出来
+    expected:
+      expression: "20241231"
+      semantic_type: not_time
+      direction: unknown
+
+  - input: 梳理一下截至20250315发布的风险管理制度
+    expected:
+      expression: "20250315"
+      semantic_type: explicit
+      direction: past
