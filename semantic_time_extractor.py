@@ -83,6 +83,7 @@ class SemanticRuleConfig:
     version: int
     core_policies: Mapping[str, CorePolicy]
     business_policies: Mapping[str, BusinessPolicy]
+    ignored_time_contexts: tuple[Mapping[str, str], ...]
     allowed_units: frozenset[str]
     unit_aliases: Mapping[str, tuple[str, ...]]
     fuzzy_amounts: Mapping[str, int]
@@ -302,6 +303,28 @@ def parse_rule_config(raw: Mapping[str, Any]) -> SemanticRuleConfig:
             ),
         )
 
+    ignored_contexts: list[Mapping[str, str]] = []
+    ignored_context_ids: set[str] = set()
+    for index, value in enumerate(
+        _list(raw.get("ignored_time_contexts"), "ignored_time_contexts")
+    ):
+        field = f"ignored_time_contexts[{index}]"
+        rule = _mapping(value, field)
+        if set(rule) != {"id", "instruction"}:
+            raise RuleConfigError(f"{field} 字段不完整或包含未知字段")
+        context_id = _text(rule.get("id"), f"{field}.id")
+        if context_id in ignored_context_ids:
+            raise RuleConfigError(f"ignored_time_contexts ID 重复：{context_id}")
+        ignored_context_ids.add(context_id)
+        ignored_contexts.append(
+            MappingProxyType({
+                "id": context_id,
+                "instruction": _text(
+                    rule.get("instruction"), f"{field}.instruction"
+                ),
+            })
+        )
+
     raw_guidance = _mapping(raw.get("direction_guidance"), "direction_guidance")
     required_guidance = {
         "future_action_clues",
@@ -348,6 +371,7 @@ def parse_rule_config(raw: Mapping[str, Any]) -> SemanticRuleConfig:
         version=version,
         core_policies=MappingProxyType(core),
         business_policies=MappingProxyType(business),
+        ignored_time_contexts=tuple(ignored_contexts),
         allowed_units=allowed_units,
         unit_aliases=MappingProxyType(unit_aliases),
         fuzzy_amounts=fuzzy_amounts,
@@ -480,13 +504,28 @@ def build_system_prompt(config: SemanticRuleConfig) -> str:
             f"{business_policy.instruction}"
         )
 
+    ignored_context_lines = [
+        "不应作为查询时间的语境（命中时标为 not_time，"
+        "不得把同一 expression 同时标为其他类型）："
+    ]
+    for context in config.ignored_time_contexts:
+        ignored_context_lines.append(
+            f"- {context['id']}：{context['instruction']}"
+        )
+
     example_lines = ["典型案例："]
     for example in config.examples[: config.max_examples]:
         example_lines.append(
             json.dumps(_plain(example), ensure_ascii=False, separators=(",", ":"))
         )
 
-    prompt = "\n".join(protocol + core_lines + business_lines + example_lines)
+    prompt = "\n".join(
+        protocol
+        + core_lines
+        + business_lines
+        + ignored_context_lines
+        + example_lines
+    )
     if len(prompt) > config.max_prompt_chars:
         raise RuleConfigError(
             f"生成的 Prompt 长度 {len(prompt)} 超过限制 {config.max_prompt_chars}"
@@ -641,8 +680,17 @@ def validate_semantic_payload(
             if candidate.expression not in text:
                 raise ValueError("expression 不在原文中")
             if candidate.semantic_type == "not_time":
-                continue
-            if candidate.semantic_type == "explicit":
+                if candidate.direction != "unknown" or any(
+                    item is not None
+                    for item in (
+                        candidate.policy_id,
+                        candidate.duration_text,
+                        candidate.include_today,
+                        candidate.action,
+                    )
+                ):
+                    raise ValueError("not_time 参数非法")
+            elif candidate.semantic_type == "explicit":
                 if any(
                     item is not None
                     for item in (
@@ -1397,12 +1445,25 @@ def process_text(
             except Exception as exc:
                 if attempt:
                     raise
-                logging.warning(
+                logging.debug(
                     "Qwen 时间语义提取失败，将重试：%s", exc
                 )
     except Exception as exc:  # 模型服务属于进程外边界
         logging.warning("Qwen 时间语义提取最终失败：%s", exc)
         return []
+
+    blocked_expressions = {
+        candidate.expression
+        for candidate in candidates
+        if candidate.semantic_type == "not_time"
+    }
+    candidates = [
+        candidate
+        for candidate in candidates
+        if candidate.semantic_type != "not_time"
+        and candidate.expression not in blocked_expressions
+    ]
+    has_not_time_evidence = bool(blocked_expressions)
 
     successful: list[tuple[SemanticCandidate, tuple[str, str]]] = []
     failed: list[tuple[SemanticCandidate, Exception]] = []
@@ -1443,7 +1504,11 @@ def process_text(
         ranges = [literal_policy_range]
 
     standard_recovered = False
-    if (not ranges or only_one_policy) and literal_policy_range is None:
+    if (
+        (not ranges or only_one_policy)
+        and literal_policy_range is None
+        and not has_not_time_evidence
+    ):
         standard = parse_standard_text_evidence(
             normalized_text, base_timestamp, parser, config
         )
@@ -1453,7 +1518,12 @@ def process_text(
                 ranges = [standard_range]
                 standard_recovered = True
     for candidate, exc in failed:
-        log = logging.debug if standard_recovered else logging.warning
+        expected_rejection = isinstance(exc, (TypeError, ValueError))
+        log = (
+            logging.debug
+            if standard_recovered or expected_rejection
+            else logging.warning
+        )
         log("时间候选执行失败（%s）：%s", candidate.expression, exc)
     unique_ranges = sorted(set(ranges), key=lambda item: (item[0], item[1]))
     return [[start, end] for start, end in unique_ranges]
