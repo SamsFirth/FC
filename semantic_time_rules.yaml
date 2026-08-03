@@ -105,10 +105,12 @@
 # operation
 #   [固定枚举] 只能填写：
 #   - current_day：输出当前日期全天，不填写 unit、amount 和方向边界。
+#   - literal_latest：原样输出“最新”，不填写范围参数。
 #   - relative_duration：按 unit、amount 和方向边界计算滚动范围。
 #
 # unit
-#   [固定枚举] 只能从 allowed_units 中选择；current_day 不填写。
+#   [固定枚举] 只能从 allowed_units 中选择；current_day 和
+#   literal_latest 不填写。
 #
 # amount
 #   [可修改数值] 严格正整数，不能超过对应 limits。
@@ -278,9 +280,16 @@ relative_time:
     后年: 2
 
 core_policies:
-  latest:
-    description: “最新”表示当前日期全天
-    operation: current_day
+  # “最新”由 semantic_time_extractor.py 在调用 Qwen 前直接原样返回，
+  # 因此不在这里重复定义模型政策。
+
+  current_effective_document:
+    description: |
+      询问现在、目前或当前正在执行、正在使用、仍然有效的制度、规则、办法、
+      规定、政策、文件、版本、规范、细则、标准或业务流程时，表示查询最新
+      有效内容并原样输出“最新”。“现在几点”“现在到明年”等单纯时间查询
+      不适用本政策。
+    operation: literal_latest
     priority: 1000
 
   recent_three_months:
@@ -421,7 +430,7 @@ business_policies:
     priority: 200
     action: next_complete_half_year
     instruction: |
-      工作总结、年度总结、年终总结、总结报告、述职报告、工作年报、年度报告、
+      工作总结、年度总结、年终总结、总结报告、述职报告、工作年报、年度报告、项目总结、
       决算、财务报告、审计报告、绩效报告和考核总结等，表示已经完成的统计周期。
       提取原文中的年份、半年、季度或其他明确时间，并选择 summary。
 
@@ -452,19 +461,39 @@ direction_guidance:
   future_action_clues: [准备, 将, 预计, 拟, 打算, 计划, 即将, 后续]
   completed_action_clues: [发布了, 已有, 发生了, 完成了, 已发布, 已完成]
   past_query_clues: [有什么, 有哪些, 有没有, 查一下, 回顾]
-  non_time_examples: [距离最近, 离我最近, 未来科技公司, 最新型号]
+  non_time_examples: [距离最近, 离我最近, 未来科技公司]
   instruction: |
     表达自身有明确方向时优先采用表达方向；否则结合动作语境判断。
     “准备、将、拟、预计、计划”等通常表示未来，“发布了、完成了、已有”等
     通常表示过去。空间距离、公司名、产品属性中的相同词语不是时间。
 
 examples:
-  - input: 最新有什么文件
+  - input: 现在的铁矿石管理制度
     expected:
-      expression: 最新
+      expression: 现在的铁矿石管理制度
       semantic_type: policy
       direction: current
-      policy_id: latest
+      policy_id: current_effective_document
+
+  - input: 现行的交易规则
+    expected:
+      expression: 现行的交易规则
+      semantic_type: policy
+      direction: current
+      policy_id: current_effective_document
+
+  - input: 现在用的是哪个版本
+    expected:
+      expression: 现在用的是哪个版本
+      semantic_type: policy
+      direction: current
+      policy_id: current_effective_document
+
+  - input: 现在是几点
+    expected:
+      expression: 现在
+      semantic_type: explicit
+      direction: current
 
   - input: 最近有什么新文件
     expected:

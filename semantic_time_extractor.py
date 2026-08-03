@@ -37,7 +37,9 @@ BASE_URL = os.getenv("QWEN_BASE_URL", "http://127.0.0.1:8000/v1")
 API_KEY = os.getenv("QWEN_API_KEY", "EMPTY")
 MODEL_NAME = os.getenv("QWEN_MODEL", "qwen-local")
 QWEN_TIMEOUT = positive_float_env("QWEN_TIMEOUT", 30.0)
-ALLOWED_OPERATIONS = frozenset({"current_day", "relative_duration"})
+ALLOWED_OPERATIONS = frozenset(
+    {"current_day", "relative_duration", "literal_latest"}
+)
 ALLOWED_ACTIONS = frozenset(
     {"next_complete_half_year", "previous_complete_half_year"}
 )
@@ -264,7 +266,9 @@ def parse_rule_config(raw: Mapping[str, Any]) -> SemanticRuleConfig:
                 raise RuleConfigError(f"核心政策 {policy_id} 至少支持一个时间方向")
         else:
             if any(item is not None for item in (unit, amount, past, future)):
-                raise RuleConfigError(f"核心政策 {policy_id} 的 current_day 不接受范围参数")
+                raise RuleConfigError(
+                    f"核心政策 {policy_id} 的 {operation} 不接受范围参数"
+                )
             unit = amount = None
         core[policy_id] = CorePolicy(
             id=policy_id,
@@ -1447,11 +1451,13 @@ def process_text(
     parser: Any,
     config: SemanticRuleConfig,
     clock: Any = time.time,
-) -> list[list[str]]:
-    """完成一次语义提取、确定性计算、排序和去重。"""
+) -> str | list[list[str]]:
+    """优先处理“最新”，否则完成时间提取、计算、排序和去重。"""
     normalized_text = text.strip()
     if not normalized_text:
         return []
+    if "最新" in normalized_text:
+        return "最新"
     base_timestamp = float(clock())
     try:
         prompt = build_system_prompt(config)
@@ -1483,6 +1489,15 @@ def process_text(
         and candidate.expression not in blocked_expressions
     ]
     has_not_time_evidence = bool(blocked_expressions)
+
+    if any(
+        candidate.semantic_type == "policy"
+        and candidate.policy_id is not None
+        and config.core_policies[candidate.policy_id].operation
+        == "literal_latest"
+        for candidate in candidates
+    ):
+        return "最新"
 
     successful: list[tuple[SemanticCandidate, tuple[str, str]]] = []
     failed: list[tuple[SemanticCandidate, Exception]] = []

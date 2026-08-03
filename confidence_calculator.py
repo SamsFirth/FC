@@ -140,15 +140,17 @@ def distance_decay(distance_days: int) -> float:
     return 2 ** (-distance_days / DECAY_HALF_LIFE_DAYS)
 
 
-def score_against_interval(
-    query: DateInterval,
+def score_against_validity(
+    queries: list[DateInterval],
     validity: DateInterval,
 ) -> float:
-    """按有效期覆盖抽取区间的自然日比例评分。"""
-    return interval_overlap_days(
-        query,
-        validity,
-    ) / inclusive_days(*query)
+    """按查询日期集合与有效期的重合系数评分。"""
+    query_days = sum(inclusive_days(*query) for query in queries)
+    overlap_days = sum(
+        interval_overlap_days(query, validity) for query in queries
+    )
+    validity_days = inclusive_days(*validity)
+    return overlap_days / min(query_days, validity_days)
 
 
 def score_against_publish_date(
@@ -200,15 +202,16 @@ def calculate_confidence(
             distance_decay((today - published).days)
         )
 
+    if validity is not None:
+        return rounded_score(
+            score_against_validity(ranges, validity)
+        )
+
     weighted_score = 0.0
     total_days = 0
     for query in ranges:
         days = inclusive_days(*query)
-        score = (
-            score_against_interval(query, validity)
-            if validity is not None
-            else score_against_publish_date(query, published)
-        )
+        score = score_against_publish_date(query, published)
         weighted_score += score * days
         total_days += days
     return rounded_score(weighted_score / total_days)
