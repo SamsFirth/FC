@@ -68,10 +68,7 @@ def normalize_ranges(
     """排序并合并重复、重合或相邻的时间段。"""
     merged: list[DateInterval] = []
     for current in sorted(ranges):
-        if (
-            merged
-            and (current[0] - merged[-1][1]).days <= 1
-        ):
+        if merged and (current[0] - merged[-1][1]).days <= 1:
             merged[-1] = (
                 merged[-1][0],
                 max(merged[-1][1], current[1]),
@@ -83,8 +80,9 @@ def normalize_ranges(
 
 def parse_query_ranges(
     extracted_ranges: object,
+    today: date,
 ) -> list[DateInterval]:
-    """校验、解析并合并 8 位日期时间段。"""
+    """校验、解析并合并日期区间及“最新”单日区间。"""
     if not isinstance(extracted_ranges, Sequence) or isinstance(
         extracted_ranges,
         (str, bytes),
@@ -96,10 +94,18 @@ def parse_query_ranges(
         if (
             not isinstance(item, Sequence)
             or isinstance(item, (str, bytes))
-            or len(item) != 2
             or not all(isinstance(value, str) for value in item)
         ):
-            raise ValueError("每个时间段必须包含两个 8 位日期")
+            raise ValueError("每个时间段必须包含两个 8 位日期，或单独的“最新”")
+        if len(item) == 1:
+            if item[0] != "最新":
+                raise ValueError("单值时间段只能填写“最新”")
+            ranges.append((today, today))
+            continue
+        if len(item) != 2:
+            raise ValueError("每个时间段必须包含两个 8 位日期，或单独的“最新”")
+        if "最新" in item:
+            raise ValueError("“最新”时间段不能填写结束日期")
         start = parse_compact_date(item[0])
         end = parse_compact_date(item[1])
         inclusive_days(start, end)
@@ -146,9 +152,7 @@ def score_against_validity(
 ) -> float:
     """按查询日期集合与有效期的重合系数评分。"""
     query_days = sum(inclusive_days(*query) for query in queries)
-    overlap_days = sum(
-        interval_overlap_days(query, validity) for query in queries
-    )
+    overlap_days = sum(interval_overlap_days(query, validity) for query in queries)
     validity_days = inclusive_days(*validity)
     return overlap_days / min(query_days, validity_days)
 
@@ -193,19 +197,15 @@ def calculate_confidence(
         effective_date,
         expiry_date,
     )
-    ranges = parse_query_ranges(extracted_ranges)
+    ranges = parse_query_ranges(extracted_ranges, today)
 
     if not ranges:
         if validity is not None and today > validity[1]:
             return 0.0
-        return rounded_score(
-            distance_decay((today - published).days)
-        )
+        return rounded_score(distance_decay((today - published).days))
 
     if validity is not None:
-        return rounded_score(
-            score_against_validity(ranges, validity)
-        )
+        return rounded_score(score_against_validity(ranges, validity))
 
     weighted_score = 0.0
     total_days = 0
@@ -234,27 +234,36 @@ def prompt_nonnegative_integer(
         output_fn("请输入非负整数。")
 
 
-def prompt_required_date(
+def prompt_date(
     prompt: str,
     input_fn: Callable[[str], str],
     output_fn: Callable[[str], object],
+    *,
+    allow_latest: bool = False,
+    not_after: date | None = None,
 ) -> str:
-    """循环读取必填的合法 YYYYMMDD 日期。"""
+    """循环读取合法日期，并按需接受“最新”或限制最晚日期。"""
     while True:
         raw = input_fn(prompt).strip()
-        if not raw:
+        if allow_latest and raw == "最新":
+            return raw
+        if not raw and not allow_latest:
             output_fn("该日期不能为空。")
             continue
         try:
-            parse_compact_date(raw)
+            parsed = parse_compact_date(raw)
         except ValueError as exc:
             output_fn(str(exc))
+            continue
+        if not_after is not None and parsed > not_after:
+            output_fn("发布日期不能晚于当前日期")
             continue
         return raw
 
 
 def prompt_query_ranges(
     count: int,
+    today: date,
     input_fn: Callable[[str], str],
     output_fn: Callable[[str], object],
 ) -> list[list[str]]:
@@ -262,12 +271,20 @@ def prompt_query_ranges(
     ranges: list[list[str]] = []
     for index in range(1, count + 1):
         while True:
-            start_raw = prompt_required_date(
-                f"请输入第 {index} 个时间段开始日期（YYYYMMDD）：",
+            start_raw = prompt_date(
+                f"请输入第 {index} 个时间段开始日期（YYYYMMDD，或输入“最新”）：",
                 input_fn,
                 output_fn,
+                allow_latest=True,
             )
-            end_raw = prompt_required_date(
+            if start_raw == "最新":
+                ranges.append(["最新"])
+                output_fn(
+                    "已将“最新”按今天"
+                    f"（{today:%Y%m%d}）作为该时间段，无需输入结束日期。"
+                )
+                break
+            end_raw = prompt_date(
                 f"请输入第 {index} 个时间段结束日期（YYYYMMDD）：",
                 input_fn,
                 output_fn,
@@ -291,12 +308,8 @@ def prompt_validity_dates(
 ) -> tuple[str | None, str | None]:
     """读取同时填写或同时留空的生效、失效日期。"""
     while True:
-        effective = input_fn(
-            "请输入生效日期（YYYYMMDD，没有请直接回车）："
-        ).strip()
-        expiry = input_fn(
-            "请输入失效日期（YYYYMMDD，没有请直接回车）："
-        ).strip()
+        effective = input_fn("请输入生效日期（YYYYMMDD，没有请直接回车）：").strip()
+        expiry = input_fn("请输入失效日期（YYYYMMDD，没有请直接回车）：").strip()
         effective_value = effective or None
         expiry_value = expiry or None
         try:
@@ -308,24 +321,6 @@ def prompt_validity_dates(
             output_fn(str(exc))
             continue
         return effective_value, expiry_value
-
-
-def prompt_publish_date(
-    today: date,
-    input_fn: Callable[[str], str],
-    output_fn: Callable[[str], object],
-) -> str:
-    """读取不晚于当前日期的必填发布日期。"""
-    while True:
-        raw = prompt_required_date(
-            "请输入发布日期（YYYYMMDD，必填）：",
-            input_fn,
-            output_fn,
-        )
-        if parse_compact_date(raw) > today:
-            output_fn("发布日期不能晚于当前日期")
-            continue
-        return raw
 
 
 def run_interactive(
@@ -345,6 +340,7 @@ def run_interactive(
         )
         ranges = prompt_query_ranges(
             count,
+            today,
             input_fn,
             output_fn,
         )
@@ -352,10 +348,11 @@ def run_interactive(
             input_fn,
             output_fn,
         )
-        published = prompt_publish_date(
-            today,
+        published = prompt_date(
+            "请输入发布日期（YYYYMMDD，必填）：",
             input_fn,
             output_fn,
+            not_after=today,
         )
         result = calculate_confidence(
             ranges,
