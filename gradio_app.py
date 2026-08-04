@@ -25,6 +25,15 @@ from semantic_time_extractor import (
 )
 
 
+REPORT_LAYOUT_CSS = """
+.gradio-container {
+    width: calc(100% - 32px) !important;
+    max-width: 1100px !important;
+    margin-inline: auto !important;
+}
+"""
+
+
 @dataclass(frozen=True)
 class ExtractionRuntime:
     """时间抽取页面共用的运行时依赖。"""
@@ -201,7 +210,10 @@ def build_demo(runtime: ExtractionRuntime) -> gr.Blocks:
         except Exception as exc:
             _raise_ui_error(exc)
 
-    with gr.Blocks(title="中文时间理解与文件置信度演示系统") as demo:
+    with gr.Blocks(
+        title="中文时间理解与文件置信度演示系统",
+        css=REPORT_LAYOUT_CSS,
+    ) as demo:
         gr.Markdown(
             "# 中文时间理解与文件置信度演示系统\n"
             "自然语言时间抽取与文件时间置信度的一体化演示。"
