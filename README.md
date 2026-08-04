@@ -16,7 +16,6 @@
 依赖，使用下列兼容版本：
 
 ```bash
-source /home/Users/caixinyuan/anaconda3/etc/profile.d/conda.sh
 conda activate shixi
 python -m pip install openai jionlp PyYAML \
   'gradio==5.49.1' 'huggingface-hub==0.36.2' \
@@ -32,7 +31,6 @@ bash start_vllm.sh
 在第二个终端启动时间提取程序：
 
 ```bash
-source /home/Users/caixinyuan/anaconda3/etc/profile.d/conda.sh
 conda activate shixi
 python semantic_time_extractor.py
 ```
@@ -40,7 +38,6 @@ python semantic_time_extractor.py
 也可以在第二个终端启动统一演示界面：
 
 ```bash
-source /home/Users/caixinyuan/anaconda3/etc/profile.d/conda.sh
 conda activate shixi
 python gradio_app.py
 ```
