@@ -37,12 +37,8 @@ BASE_URL = os.getenv("QWEN_BASE_URL", "http://127.0.0.1:8000/v1")
 API_KEY = os.getenv("QWEN_API_KEY", "EMPTY")
 MODEL_NAME = os.getenv("QWEN_MODEL", "qwen-local")
 QWEN_TIMEOUT = positive_float_env("QWEN_TIMEOUT", 30.0)
-ALLOWED_OPERATIONS = frozenset(
-    {"current_day", "relative_duration", "literal_latest"}
-)
-ALLOWED_ACTIONS = frozenset(
-    {"next_complete_half_year", "previous_complete_half_year"}
-)
+ALLOWED_OPERATIONS = frozenset({"current_day", "relative_duration", "literal_latest"})
+ALLOWED_ACTIONS = frozenset({"next_complete_half_year", "previous_complete_half_year"})
 SEMANTIC_TYPES = frozenset(
     {"explicit", "relative", "policy", "business_transform", "not_time"}
 )
@@ -78,6 +74,7 @@ class BusinessPolicy:
     instruction: str
     action: str
     priority: int
+    triggers: tuple[str, ...]
 
 
 @dataclass(frozen=True)
@@ -107,6 +104,8 @@ class SemanticCandidate:
     duration_text: str | None = None
     include_today: bool | None = None
     action: str | None = None
+    occurrence_index: int | None = None
+    parse_expression: str | None = None
 
 
 def _mapping(value: Any, field: str) -> dict[str, Any]:
@@ -125,6 +124,14 @@ def _text(value: Any, field: str) -> str:
     if not isinstance(value, str) or not value.strip():
         raise RuleConfigError(f"{field} 必须是非空字符串")
     return value.strip()
+
+
+def _unique_texts(value: Any, field: str) -> tuple[str, ...]:
+    """读取不可为空或重复的非空字符串数组。"""
+    items = tuple(_text(item, f"{field} 中的值") for item in _list(value, field))
+    if not items or len(set(items)) != len(items):
+        raise RuleConfigError(f"{field} 不可为空或重复")
+    return items
 
 
 def _positive_int(value: Any, field: str) -> int:
@@ -193,14 +200,7 @@ def parse_rule_config(raw: Mapping[str, Any]) -> SemanticRuleConfig:
     unit_aliases: dict[str, tuple[str, ...]] = {}
     alias_owners: dict[str, str] = {}
     for unit in units:
-        aliases = tuple(
-            _text(alias, f"unit_aliases.{unit} 中的别名")
-            for alias in _list(
-                raw_unit_aliases.get(unit), f"unit_aliases.{unit}"
-            )
-        )
-        if not aliases or len(set(aliases)) != len(aliases):
-            raise RuleConfigError(f"unit_aliases.{unit} 不可为空或重复")
+        aliases = _unique_texts(raw_unit_aliases.get(unit), f"unit_aliases.{unit}")
         for alias in aliases:
             owner = alias_owners.get(alias)
             if owner is not None:
@@ -250,7 +250,9 @@ def parse_rule_config(raw: Mapping[str, Any]) -> SemanticRuleConfig:
         rule = _mapping(value, f"核心政策 {policy_id}")
         operation = _text(rule.get("operation"), f"核心政策 {policy_id} 的 operation")
         if operation not in ALLOWED_OPERATIONS:
-            raise RuleConfigError(f"核心政策 {policy_id} 的 operation 非法：{operation}")
+            raise RuleConfigError(
+                f"核心政策 {policy_id} 的 operation 非法：{operation}"
+            )
         unit = rule.get("unit")
         amount = rule.get("amount")
         past = _optional_bool(rule, "past_include_today")
@@ -296,6 +298,10 @@ def parse_rule_config(raw: Mapping[str, Any]) -> SemanticRuleConfig:
         action = _text(rule.get("action"), f"业务政策 {policy_id} 的 action")
         if action not in ALLOWED_ACTIONS:
             raise RuleConfigError(f"业务政策 {policy_id} 的 action 非法：{action}")
+        triggers = _unique_texts(
+            rule.get("triggers"),
+            f"业务政策 {policy_id} 的 triggers",
+        )
         business[policy_id] = BusinessPolicy(
             id=policy_id,
             instruction=_text(
@@ -305,6 +311,7 @@ def parse_rule_config(raw: Mapping[str, Any]) -> SemanticRuleConfig:
             priority=_positive_int(
                 rule.get("priority"), f"业务政策 {policy_id} 的 priority"
             ),
+            triggers=triggers,
         )
 
     ignored_contexts: list[Mapping[str, str]] = []
@@ -321,12 +328,14 @@ def parse_rule_config(raw: Mapping[str, Any]) -> SemanticRuleConfig:
             raise RuleConfigError(f"ignored_time_contexts ID 重复：{context_id}")
         ignored_context_ids.add(context_id)
         ignored_contexts.append(
-            MappingProxyType({
-                "id": context_id,
-                "instruction": _text(
-                    rule.get("instruction"), f"{field}.instruction"
-                ),
-            })
+            MappingProxyType(
+                {
+                    "id": context_id,
+                    "instruction": _text(
+                        rule.get("instruction"), f"{field}.instruction"
+                    ),
+                }
+            )
         )
 
     raw_guidance = _mapping(raw.get("direction_guidance"), "direction_guidance")
@@ -344,13 +353,7 @@ def parse_rule_config(raw: Mapping[str, Any]) -> SemanticRuleConfig:
         if name == "instruction":
             guidance[name] = _text(value, "direction_guidance.instruction")
             continue
-        items = _list(value, f"direction_guidance.{name}")
-        normalized = tuple(
-            _text(item, f"direction_guidance.{name} 中的值") for item in items
-        )
-        if not normalized or len(set(normalized)) != len(normalized):
-            raise RuleConfigError(f"direction_guidance.{name} 不可为空或重复")
-        guidance[name] = normalized
+        guidance[name] = _unique_texts(value, f"direction_guidance.{name}")
 
     examples: list[Mapping[str, Any]] = []
     for index, value in enumerate(_list(raw.get("examples"), "examples")):
@@ -362,9 +365,7 @@ def parse_rule_config(raw: Mapping[str, Any]) -> SemanticRuleConfig:
         examples.append(MappingProxyType(dict(example)))
 
     prompt_limits = _mapping(raw.get("prompt_limits"), "prompt_limits")
-    max_chars = _positive_int(
-        prompt_limits.get("max_chars"), "prompt_limits.max_chars"
-    )
+    max_chars = _positive_int(prompt_limits.get("max_chars"), "prompt_limits.max_chars")
     max_examples = _positive_int(
         prompt_limits.get("max_examples"), "prompt_limits.max_examples"
     )
@@ -389,9 +390,7 @@ def parse_rule_config(raw: Mapping[str, Any]) -> SemanticRuleConfig:
     )
     for index, example_item in enumerate(config.examples):
         example_input = str(example_item["input"])
-        expected = _mapping(
-            example_item["expected"], f"examples[{index}].expected"
-        )
+        expected = _mapping(example_item["expected"], f"examples[{index}].expected")
         try:
             parsed_candidate = _candidate_from_mapping(dict(expected))
             if parsed_candidate.expression not in example_input:
@@ -407,13 +406,16 @@ def parse_rule_config(raw: Mapping[str, Any]) -> SemanticRuleConfig:
                     )
                 ):
                     raise ValueError("not_time 不接受额外参数")
-            elif len(
-                validate_semantic_payload(
-                    example_input,
-                    {"time_expressions": [dict(expected)]},
-                    config,
+            elif (
+                len(
+                    validate_semantic_payload(
+                        example_input,
+                        {"time_expressions": [dict(expected)]},
+                        config,
+                    )
                 )
-            ) != 1:
+                != 1
+            ):
                 raise ValueError("expected 不符合语义协议")
         except (KeyError, TypeError, ValueError) as exc:
             raise RuleConfigError(f"examples[{index}] 非法：{exc}") from exc
@@ -440,7 +442,7 @@ def build_system_prompt(config: SemanticRuleConfig) -> str:
         "只返回 JSON 对象："
         '{"time_expressions":[{"expression":"","semantic_type":"",'
         '"direction":"","policy_id":null,"duration_text":null,'
-        '"include_today":null,"action":null}]}。',
+        '"include_today":null,"action":null,"occurrence_index":null}]}。',
         "semantic_type 只能是 explicit、relative、policy、"
         "business_transform、not_time。",
         "explicit 用于明确年月日、季度、半年和范围；relative 必须填写 "
@@ -449,19 +451,21 @@ def build_system_prompt(config: SemanticRuleConfig) -> str:
         "非时间含义标为 not_time 或不返回。",
         "expression 和 duration_text 必须逐字来自原文，且 duration_text 必须是 "
         "expression 的连续子串。多个时间表达分别返回。",
+        "同一 expression 在原文出现多次且语义不同时，occurrence_index 必须填写"
+        "从 1 开始的出现序号；其他情况填写 null 或省略。",
         "原文已有明确年月日、周期或数量时，必须使用 explicit 或 relative，"
         "不得改写成更宽泛的核心政策。",
         "不得猜测会议、事件或业务节点的日期和间隔；没有明确日期、原文时长"
         "或配置政策时不返回。不得输出最终日期或 JSON 之外的文字。",
         str(config.direction_guidance["instruction"]),
         "未来动作提示：" + "、".join(config.direction_guidance["future_action_clues"]),
-        "完成动作提示：" + "、".join(config.direction_guidance["completed_action_clues"]),
+        "完成动作提示："
+        + "、".join(config.direction_guidance["completed_action_clues"]),
         "过去查询提示：" + "、".join(config.direction_guidance["past_query_clues"]),
         "非时间反例：" + "、".join(config.direction_guidance["non_time_examples"]),
         "模糊数量默认值："
         + "，".join(
-            f"{unit}={amount}"
-            for unit, amount in config.fuzzy_amounts.items()
+            f"{unit}={amount}" for unit, amount in config.fuzzy_amounts.items()
         ),
         "相对年份偏移："
         + "，".join(
@@ -469,9 +473,7 @@ def build_system_prompt(config: SemanticRuleConfig) -> str:
             for alias, offset in config.relative_year_offsets.items()
         ),
         "relative 数量上限："
-        + "，".join(
-            f"{unit}={amount}" for unit, amount in config.limits.items()
-        ),
+        + "，".join(f"{unit}={amount}" for unit, amount in config.limits.items()),
     ]
     core_lines = ["核心确定性政策（优先级最高）："]
     for core_policy in sorted(
@@ -480,22 +482,17 @@ def build_system_prompt(config: SemanticRuleConfig) -> str:
     ):
         details = [f"operation={core_policy.operation}"]
         if core_policy.unit is not None:
-            details.extend(
-                (f"unit={core_policy.unit}", f"amount={core_policy.amount}")
-            )
+            details.extend((f"unit={core_policy.unit}", f"amount={core_policy.amount}"))
         if core_policy.past_include_today is not None:
             details.append(
-                "past_include_today="
-                f"{str(core_policy.past_include_today).lower()}"
+                f"past_include_today={str(core_policy.past_include_today).lower()}"
             )
         if core_policy.future_include_today is not None:
             details.append(
-                "future_include_today="
-                f"{str(core_policy.future_include_today).lower()}"
+                f"future_include_today={str(core_policy.future_include_today).lower()}"
             )
         core_lines.append(
-            f"- {core_policy.id}: {core_policy.description}；"
-            + "，".join(details)
+            f"- {core_policy.id}: {core_policy.description}；" + "，".join(details)
         )
 
     business_lines = ["自然语言业务政策："]
@@ -513,9 +510,7 @@ def build_system_prompt(config: SemanticRuleConfig) -> str:
         "不得把同一 expression 同时标为其他类型）："
     ]
     for context in config.ignored_time_contexts:
-        ignored_context_lines.append(
-            f"- {context['id']}：{context['instruction']}"
-        )
+        ignored_context_lines.append(f"- {context['id']}：{context['instruction']}")
 
     example_lines = ["典型案例："]
     for example in config.examples[: config.max_examples]:
@@ -524,11 +519,7 @@ def build_system_prompt(config: SemanticRuleConfig) -> str:
         )
 
     prompt = "\n".join(
-        protocol
-        + core_lines
-        + business_lines
-        + ignored_context_lines
-        + example_lines
+        protocol + core_lines + business_lines + ignored_context_lines + example_lines
     )
     if len(prompt) > config.max_prompt_chars:
         raise RuleConfigError(
@@ -564,7 +555,13 @@ def _candidate_from_mapping(value: Any) -> SemanticCandidate:
     if not isinstance(value, dict):
         raise ValueError("候选必须是对象")
     required = {"expression", "semantic_type", "direction"}
-    optional = {"policy_id", "duration_text", "include_today", "action"}
+    optional = {
+        "policy_id",
+        "duration_text",
+        "include_today",
+        "action",
+        "occurrence_index",
+    }
     if not required.issubset(value) or not set(value).issubset(required | optional):
         raise ValueError("候选字段不完整或包含未知字段")
     normalized = {field: value.get(field) for field in required | optional}
@@ -583,6 +580,11 @@ def _candidate_from_mapping(value: Any) -> SemanticCandidate:
         and type(normalized["include_today"]) is not bool
     ):
         raise ValueError("include_today 必须是布尔值或 null")
+    occurrence_index = normalized["occurrence_index"]
+    if occurrence_index is not None and (
+        type(occurrence_index) is not int or occurrence_index <= 0
+    ):
+        raise ValueError("occurrence_index 必须是正整数或 null")
     return SemanticCandidate(
         expression=expression,
         semantic_type=semantic_type,
@@ -591,12 +593,11 @@ def _candidate_from_mapping(value: Any) -> SemanticCandidate:
         duration_text=normalized["duration_text"],
         include_today=normalized["include_today"],
         action=normalized["action"],
+        occurrence_index=occurrence_index,
     )
 
 
-FUZZY_QUANTITY_TEXT_PATTERN = re.compile(
-    r"(?:几|数|若干|一些|些)(?:个)?"
-)
+FUZZY_QUANTITY_TEXT_PATTERN = re.compile(r"(?:几|数|若干|一些|些)(?:个)?")
 MAX_DURATION_EVIDENCE_CHARS = 24
 MAX_DURATION_FRAGMENT_CANDIDATES = 128
 DURATION_NUMBER_CHARS = frozenset(
@@ -609,6 +610,18 @@ def _expression_spans(text: str, expression: str) -> tuple[tuple[int, int], ...]
         (match.start(), match.end())
         for match in re.finditer(re.escape(expression), text)
     )
+
+
+def _candidate_spans(
+    text: str,
+    candidate: SemanticCandidate,
+) -> tuple[tuple[int, int], ...]:
+    """返回候选对应的原文位置；出现序号从 1 开始。"""
+    spans = _expression_spans(text, candidate.expression)
+    if candidate.occurrence_index is None:
+        return spans
+    index = candidate.occurrence_index - 1
+    return (spans[index],) if 0 <= index < len(spans) else ()
 
 
 def _candidate_precedence(
@@ -634,9 +647,13 @@ def _filter_overlapping_candidates(
     config: SemanticRuleConfig,
 ) -> list[SemanticCandidate]:
     """同表达保留高优先级语义；被长表达完全覆盖的短表达不重复执行。"""
-    best_by_expression: dict[tuple[str, str], SemanticCandidate] = {}
+    best_by_expression: dict[tuple[str, str, int | None], SemanticCandidate] = {}
     for candidate in candidates:
-        key = (candidate.expression, candidate.direction)
+        key = (
+            candidate.expression,
+            candidate.direction,
+            candidate.occurrence_index,
+        )
         current = best_by_expression.get(key)
         if current is None or _candidate_precedence(
             candidate, config
@@ -648,20 +665,414 @@ def _filter_overlapping_candidates(
     for candidate in candidates:
         if candidate not in selected or candidate in result:
             continue
-        own_spans = _expression_spans(text, candidate.expression)
+        own_spans = _candidate_spans(text, candidate)
         longer_spans = [
             span
             for other in selected
             if len(other.expression) > len(candidate.expression)
-            for span in _expression_spans(text, other.expression)
+            for span in _candidate_spans(text, other)
         ]
         fully_covered = bool(own_spans) and all(
-            any(long_start <= start and end <= long_end for long_start, long_end in longer_spans)
+            any(
+                long_start <= start and end <= long_end
+                for long_start, long_end in longer_spans
+            )
             for start, end in own_spans
         )
         if not fully_covered:
             result.append(candidate)
     return result
+
+
+COMPOUND_TIME_SEPARATOR_PATTERN = re.compile(r"\s*(?:以及|和|与|及|、|，|,|；|;)\s*")
+ATOMIC_TIME_PATTERN = re.compile(
+    r"(?<!\d)\d{4}\s*年|(?<!\d)\d{8}(?!\d)|"
+    r"Q[1-4]|第?[一二三四1-4]\s*季度|[上下]半年|"
+    r"\d{1,2}\s*月(?:\s*\d{1,2}\s*[日号])?|\d{1,2}\s*[日号]",
+    re.IGNORECASE,
+)
+
+
+def _year_context(
+    expression: str,
+    config: SemanticRuleConfig,
+) -> str | None:
+    """提取可继承给后续并列周期的明确年份上下文。"""
+    explicit = re.search(r"(?<!\d)(\d{4}\s*年)", expression)
+    if explicit is not None:
+        return explicit.group(1)
+    for alias in sorted(config.relative_year_offsets, key=len, reverse=True):
+        if alias in expression:
+            return alias
+    return None
+
+
+def _has_atomic_time_evidence(
+    expression: str,
+    config: SemanticRuleConfig,
+) -> bool:
+    return bool(
+        ATOMIC_TIME_PATTERN.search(expression)
+        or any(alias in expression for alias in config.relative_year_offsets)
+    )
+
+
+def _compound_unit_suffix(parts: list[str]) -> str | None:
+    """取得并列缩写末项中可向前继承的时间单位。"""
+    tail = parts[-1]
+    if re.search(r"季度$", tail):
+        return "季度"
+    if re.search(r"半年$", tail):
+        return "半年"
+    if re.search(r"(?<!\d)\d{4}\s*年$", tail):
+        return "年"
+    if re.search(r"月$", tail):
+        return "月"
+    return None
+
+
+def _complete_compound_unit(
+    part: str,
+    suffix: str | None,
+    config: SemanticRuleConfig,
+) -> str:
+    """补全“第一、第三季度”等前项省略的时间单位。"""
+    if suffix is None or part.endswith(suffix):
+        return part
+    context = _year_context(part, config)
+    stem = part[len(context) :] if context and part.startswith(context) else part
+    patterns = {
+        "季度": r"第?[一二三四1-4]",
+        "半年": r"[上下]",
+        "年": r"\d{4}",
+        "月": r"\d{1,2}",
+    }
+    pattern = patterns.get(suffix)
+    return part + suffix if pattern and re.fullmatch(pattern, stem.strip()) else part
+
+
+def _split_compound_explicit_candidate(
+    candidate: SemanticCandidate,
+    config: SemanticRuleConfig,
+) -> list[SemanticCandidate]:
+    """把并列明确时间拆为原子候选；范围表达仍保持整体。"""
+    if candidate.semantic_type not in {"explicit", "business_transform"}:
+        return [candidate]
+    if "之间" in candidate.expression:
+        return [candidate]
+    parts = [
+        part.strip()
+        for part in COMPOUND_TIME_SEPARATOR_PATTERN.split(candidate.expression)
+        if part.strip()
+    ]
+    suffix = _compound_unit_suffix(parts) if len(parts) >= 2 else None
+    parse_parts = [_complete_compound_unit(part, suffix, config) for part in parts]
+    if len(parts) < 2 or not all(
+        _has_atomic_time_evidence(part, config) for part in parse_parts
+    ):
+        return [candidate]
+
+    inherited_year: str | None = None
+    expanded: list[SemanticCandidate] = []
+    for part, completed_part in zip(parts, parse_parts):
+        own_year = _year_context(completed_part, config)
+        if own_year is not None:
+            inherited_year = own_year
+        parse_expression = completed_part
+        if own_year is None and inherited_year is not None:
+            parse_expression = inherited_year + completed_part
+        expanded.append(
+            SemanticCandidate(
+                expression=part,
+                semantic_type=candidate.semantic_type,
+                direction=candidate.direction,
+                policy_id=candidate.policy_id,
+                duration_text=candidate.duration_text,
+                include_today=candidate.include_today,
+                action=candidate.action,
+                parse_expression=(
+                    parse_expression if parse_expression != part else None
+                ),
+            )
+        )
+    return expanded
+
+
+def _expand_compound_explicit_candidates(
+    candidates: list[SemanticCandidate],
+    config: SemanticRuleConfig,
+) -> list[SemanticCandidate]:
+    expanded: list[SemanticCandidate] = []
+    for candidate in candidates:
+        expanded.extend(_split_compound_explicit_candidate(candidate, config))
+    return expanded
+
+
+def _occurrence_index_at(
+    text: str,
+    expression: str,
+    start: int,
+) -> int | None:
+    spans = _expression_spans(text, expression)
+    if len(spans) <= 1:
+        return None
+    for index, span in enumerate(spans, start=1):
+        if span[0] == start:
+            return index
+    return None
+
+
+def _adjacent_time_patterns(
+    config: SemanticRuleConfig,
+) -> tuple[re.Pattern[str], re.Pattern[str]]:
+    aliases = "|".join(
+        re.escape(alias)
+        for alias in sorted(
+            config.relative_year_offsets,
+            key=len,
+            reverse=True,
+        )
+    )
+    year = rf"(?:{aliases}|(?<!\d)\d{{4}}\s*年)"
+    cycle = (
+        r"(?:Q[1-4]|第?[一二三四1-4]\s*季度|[上下]半年|"
+        r"\d{1,2}\s*月(?:\s*\d{1,2}\s*[日号])?|"
+        r"(?<!\d)\d{8}(?!\d))"
+    )
+    complete = rf"(?:{year}\s*{cycle}?|{cycle})"
+    shorthand = rf"(?:\d{{4}}|{year}\s*(?:第?[一二三四1-4]|[上下]|\d{{1,2}}))"
+    connector = r"(?:以及|和|与|及|、|，|,|；|;)"
+    following = re.compile(
+        rf"^\s*{connector}\s*(?P<atom>{complete})",
+        re.IGNORECASE,
+    )
+    preceding = re.compile(
+        rf"(?P<atom>{complete}|{shorthand})\s*{connector}\s*$",
+        re.IGNORECASE,
+    )
+    return preceding, following
+
+
+def _recovered_atomic_candidate(
+    text: str,
+    source: SemanticCandidate,
+    expression: str,
+    start: int,
+    parse_expression: str,
+) -> SemanticCandidate:
+    return SemanticCandidate(
+        expression=expression,
+        semantic_type=source.semantic_type,
+        direction=source.direction,
+        policy_id=source.policy_id,
+        action=source.action,
+        occurrence_index=_occurrence_index_at(text, expression, start),
+        parse_expression=(parse_expression if parse_expression != expression else None),
+    )
+
+
+def _recover_adjacent_explicit_candidates(
+    text: str,
+    candidates: list[SemanticCandidate],
+    config: SemanticRuleConfig,
+) -> list[SemanticCandidate]:
+    """从原文并列结构恢复 Qwen 遗漏的相邻明确时间。"""
+    preceding, following = _adjacent_time_patterns(config)
+    recovered = list(candidates)
+    known = set(recovered)
+    for source in list(candidates):
+        if source.semantic_type not in {"explicit", "business_transform"}:
+            continue
+        for start, end in _candidate_spans(text, source):
+            after = following.match(text[end:])
+            if after is not None:
+                expression = after.group("atom")
+                atom_start = end + after.start("atom")
+                inherited_year = _year_context(
+                    source.parse_expression or source.expression,
+                    config,
+                )
+                parse_expression = (
+                    inherited_year + expression
+                    if inherited_year is not None
+                    and _year_context(expression, config) is None
+                    else expression
+                )
+                candidate = _recovered_atomic_candidate(
+                    text,
+                    source,
+                    expression,
+                    atom_start,
+                    parse_expression,
+                )
+                if candidate not in known:
+                    recovered.append(candidate)
+                    known.add(candidate)
+
+            before = preceding.search(text[:start])
+            if before is not None:
+                expression = before.group("atom")
+                atom_start = before.start("atom")
+                suffix = _compound_unit_suffix([expression, source.expression])
+                parse_expression = _complete_compound_unit(
+                    expression,
+                    suffix,
+                    config,
+                )
+                candidate = _recovered_atomic_candidate(
+                    text,
+                    source,
+                    expression,
+                    atom_start,
+                    parse_expression,
+                )
+                if candidate not in known:
+                    recovered.append(candidate)
+                    known.add(candidate)
+    return recovered
+
+
+BOOK_TITLE_PATTERN = re.compile(r"《(?P<title>[^》]+)》")
+COMPACT_DATE_PATTERN = re.compile(r"(?<!\d)\d{8}(?!\d)")
+BODY_DATE_PREFIX_PATTERN = re.compile(r"(?:截至|截止到|截止|自|从|于|在)$")
+BODY_DATE_SUFFIX_PATTERN = re.compile(r"^(?:发布|生效|失效|实施|发生|出台|印发|截止)")
+
+
+def _book_title_blockers(text: str) -> list[SemanticCandidate]:
+    """把书名号内的文件标题作为确定性的非查询时间区域。"""
+    blockers: list[SemanticCandidate] = []
+    for match in BOOK_TITLE_PATTERN.finditer(text):
+        title = match.group("title")
+        blockers.append(
+            SemanticCandidate(
+                expression=title,
+                semantic_type="not_time",
+                direction="unknown",
+                occurrence_index=_occurrence_index_at(
+                    text,
+                    title,
+                    match.start("title"),
+                ),
+            )
+        )
+    return blockers
+
+
+def _body_compact_date_candidates(text: str) -> list[SemanticCandidate]:
+    """恢复书名号外、带明确正文时间语境的 8 位日期。"""
+    title_spans = [match.span() for match in BOOK_TITLE_PATTERN.finditer(text)]
+    candidates: list[SemanticCandidate] = []
+    for match in COMPACT_DATE_PATTERN.finditer(text):
+        if any(
+            title_start <= match.start() and match.end() <= title_end
+            for title_start, title_end in title_spans
+        ):
+            continue
+        before = text[max(0, match.start() - 4) : match.start()]
+        after = text[match.end() : match.end() + 4]
+        if not (
+            BODY_DATE_PREFIX_PATTERN.search(before)
+            or BODY_DATE_SUFFIX_PATTERN.match(after)
+        ):
+            continue
+        expression = match.group()
+        candidates.append(
+            SemanticCandidate(
+                expression=expression,
+                semantic_type="explicit",
+                direction="past",
+                occurrence_index=_occurrence_index_at(
+                    text,
+                    expression,
+                    match.start(),
+                ),
+            )
+        )
+    return candidates
+
+
+def _apply_configured_business_policy(
+    text: str,
+    candidates: list[SemanticCandidate],
+    config: SemanticRuleConfig,
+) -> list[SemanticCandidate]:
+    """当原文唯一命中业务规则时，纠正模型返回的普通明确时间。"""
+    policy_text = BOOK_TITLE_PATTERN.sub("", text)
+    matches = [
+        policy
+        for policy in config.business_policies.values()
+        if any(trigger in policy_text for trigger in policy.triggers)
+    ]
+    if len(matches) != 1:
+        return candidates
+    policy = matches[0]
+    result: list[SemanticCandidate] = []
+    for candidate in candidates:
+        if candidate.semantic_type != "explicit":
+            result.append(candidate)
+            continue
+        result.append(
+            SemanticCandidate(
+                expression=candidate.expression,
+                semantic_type="business_transform",
+                direction=candidate.direction,
+                policy_id=policy.id,
+                action=policy.action,
+                occurrence_index=candidate.occurrence_index,
+                parse_expression=candidate.parse_expression,
+            )
+        )
+    return result
+
+
+def _is_blocked_by_not_time(
+    text: str,
+    candidate: SemanticCandidate,
+    blockers: list[SemanticCandidate],
+) -> bool:
+    """仅在原文位置被 not_time 覆盖时否决时间候选。"""
+    candidate_spans = _candidate_spans(text, candidate)
+    if not candidate_spans:
+        return False
+    for blocker in blockers:
+        all_blocker_spans = _expression_spans(text, blocker.expression)
+        if (
+            blocker.expression == candidate.expression
+            and blocker.occurrence_index is None
+            and len(all_blocker_spans) > 1
+        ):
+            # 重复文本缺少位置时不能把全部出现位置一并否决。
+            continue
+        blocker_spans = _candidate_spans(text, blocker)
+        if blocker_spans and all(
+            any(
+                blocked_start <= start and end <= blocked_end
+                for blocked_start, blocked_end in blocker_spans
+            )
+            for start, end in candidate_spans
+        ):
+            return True
+    return False
+
+
+def _configured_relative_year_candidates(
+    text: str,
+    config: SemanticRuleConfig,
+) -> list[SemanticCandidate]:
+    """从原文恢复模型可能合并或漏掉的配置化相对年份。"""
+    candidates: list[SemanticCandidate] = []
+    for expression, offset in config.relative_year_offsets.items():
+        if expression not in text:
+            continue
+        direction = "past" if offset < 0 else "future" if offset > 0 else "current"
+        candidates.append(
+            SemanticCandidate(
+                expression=expression,
+                semantic_type="explicit",
+                direction=direction,
+            )
+        )
+    return candidates
 
 
 def validate_semantic_payload(
@@ -683,6 +1094,12 @@ def validate_semantic_payload(
             candidate = _candidate_from_mapping(raw_candidate)
             if candidate.expression not in text:
                 raise ValueError("expression 不在原文中")
+            if (
+                candidate.occurrence_index is not None
+                and candidate.occurrence_index
+                > len(_expression_spans(text, candidate.expression))
+            ):
+                raise ValueError("occurrence_index 超出原文出现次数")
             if candidate.semantic_type == "not_time":
                 if candidate.direction != "unknown" or any(
                     item is not None
@@ -792,9 +1209,7 @@ def build_directional_range(
     if unit == "hour":
         shifted = base_time + timedelta(hours=sign * amount)
         start, end = (
-            (shifted, base_time)
-            if direction == "past"
-            else (base_time, shifted)
+            (shifted, base_time) if direction == "past" else (base_time, shifted)
         )
         return start.strftime(DATETIME_FORMAT), end.strftime(DATETIME_FORMAT)
 
@@ -802,9 +1217,7 @@ def build_directional_range(
     near_date = base_date if include_today else base_date + timedelta(days=sign)
     if unit in {"day", "week"}:
         days = amount * (7 if unit == "week" else 1)
-        far_date = base_date + timedelta(
-            days=sign * (days - int(include_today))
-        )
+        far_date = base_date + timedelta(days=sign * (days - int(include_today)))
     else:
         factor = CALENDAR_MONTH_FACTORS.get(unit)
         if factor is None:
@@ -812,9 +1225,7 @@ def build_directional_range(
         far_date = shift_calendar_months(base_date, sign * amount * factor)
 
     start_date, end_date = (
-        (far_date, near_date)
-        if direction == "past"
-        else (near_date, far_date)
+        (far_date, near_date) if direction == "past" else (near_date, far_date)
     )
     return format_natural_day_range(start_date, end_date)
 
@@ -923,10 +1334,7 @@ def _duration_fragments(
                     continue
                 seen.add(key)
                 fragments.append((start, end, text[start:end]))
-                if (
-                    len(fragments)
-                    > MAX_DURATION_FRAGMENT_CANDIDATES
-                ):
+                if len(fragments) > MAX_DURATION_FRAGMENT_CANDIDATES:
                     return fragments
     return fragments
 
@@ -948,9 +1356,7 @@ def parse_duration_evidence(
         full_result = None
     if isinstance(full_result, Mapping):
         if full_result.get("type") == "time_delta":
-            return _duration_from_time_delta(
-                duration_text, full_result, config
-            )
+            return _duration_from_time_delta(duration_text, full_result, config)
         if (
             full_result.get("type") == "time_span"
             and full_result.get("definition") == "accurate"
@@ -968,9 +1374,7 @@ def parse_duration_evidence(
             value = _configured_fuzzy_duration(fragment, config)
             if value is None:
                 result = parser(fragment, time_base=base_timestamp)
-                value = _duration_from_time_delta(
-                    fragment, result, config
-                )
+                value = _duration_from_time_delta(fragment, result, config)
         except (TypeError, ValueError):
             continue
         if (start, end) not in recovered_spans:
@@ -1000,9 +1404,7 @@ def _policy_literal_duration_range(
     config: SemanticRuleConfig,
 ) -> tuple[str, str] | None:
     """用政策原文中的明确时长覆盖其模糊默认跨度。"""
-    aliases = "|".join(
-        re.escape(alias) for alias, _ in _unit_aliases(config)
-    )
+    aliases = "|".join(re.escape(alias) for alias, _ in _unit_aliases(config))
     number_chars = re.escape("".join(DURATION_NUMBER_CHARS))
     if not re.search(
         rf"[{number_chars}]+(?:个)?\s*(?:{aliases})",
@@ -1111,11 +1513,7 @@ def _normalize_time_span_result(
     else:
         end = _parse_time_endpoint(raw_end, is_end=True)
 
-    if (
-        start > end
-        and start.year == end.year
-        and start.month > end.month
-    ):
+    if start > end and start.year == end.year and start.month > end.month:
         end = datetime.combine(
             shift_calendar_months(end.date(), 12),
             end.time(),
@@ -1154,6 +1552,43 @@ def parse_explicit_expression(
     return _normalize_time_span_result(result, open_window_months)
 
 
+BETWEEN_TIME_PATTERN = re.compile(r"^(.+?)(?:和|与)(.+?)之间$")
+
+
+def parse_between_time_range(
+    expression: str,
+    base_timestamp: float,
+    parser: Any,
+    config: SemanticRuleConfig,
+) -> tuple[str, str] | None:
+    """解析“时间 A 和时间 B 之间”，弥补 JioNLP 只取左端点的问题。"""
+    match = BETWEEN_TIME_PATTERN.fullmatch(expression.strip())
+    if match is None:
+        return None
+    left, right = (part.strip() for part in match.groups())
+    if not (
+        _has_atomic_time_evidence(left, config)
+        and _has_atomic_time_evidence(right, config)
+    ):
+        return None
+    inherited_year = _year_context(left, config)
+    if inherited_year is not None and _year_context(right, config) is None:
+        right = inherited_year + right
+    left_range = parse_explicit_expression(
+        left,
+        base_timestamp,
+        parser,
+        config.delayed_open_window_months,
+    )
+    right_range = parse_explicit_expression(
+        right,
+        base_timestamp,
+        parser,
+        config.delayed_open_window_months,
+    )
+    return left_range[0], right_range[1]
+
+
 def _is_intraday_expression(expression: str) -> bool:
     return (
         re.search(
@@ -1188,15 +1623,11 @@ def parse_standard_text_evidence(
     accurate = result["definition"] == "accurate"
     if not accurate:
         try:
-            parse_duration_evidence(
-                text, base_timestamp, parser, config
-            )
+            parse_duration_evidence(text, base_timestamp, parser, config)
         except Exception:
             return None
     try:
-        value = _normalize_time_span_result(
-            result, config.delayed_open_window_months
-        )
+        value = _normalize_time_span_result(result, config.delayed_open_window_months)
     except (TypeError, ValueError):
         return None
     if not _is_intraday_expression(text):
@@ -1252,9 +1683,7 @@ def _resolve_relative_years(
     changed = False
     for alias in sorted(offsets, key=len, reverse=True):
         if alias in resolved:
-            resolved = resolved.replace(
-                alias, f"{base_year + offsets[alias]:04d}年"
-            )
+            resolved = resolved.replace(alias, f"{base_year + offsets[alias]:04d}年")
             changed = True
     return resolved, changed
 
@@ -1293,18 +1722,10 @@ def _anchor_explicit_range(
             end = _shift_datetime_months(end, 12 * sign)
 
     if direction == "past":
-        while (
-            end > base_time
-            if intraday
-            else end.date() > base_time.date()
-        ):
+        while end > base_time if intraday else end.date() > base_time.date():
             shift_cycle(-1)
     elif direction == "future":
-        while (
-            start < base_time
-            if intraday
-            else start.date() < base_time.date()
-        ):
+        while start < base_time if intraday else start.date() < base_time.date():
             shift_cycle(1)
     return start.strftime(DATETIME_FORMAT), end.strftime(DATETIME_FORMAT)
 
@@ -1316,7 +1737,8 @@ def _execute_explicit(
     config: SemanticRuleConfig,
 ) -> tuple[str, str]:
     base_time = datetime.fromtimestamp(base_timestamp)
-    year_offset = config.relative_year_offsets.get(candidate.expression)
+    expression = candidate.parse_expression or candidate.expression
+    year_offset = config.relative_year_offsets.get(expression)
     if year_offset is not None:
         target_year = base_time.year + year_offset
         return format_natural_day_range(
@@ -1325,12 +1747,17 @@ def _execute_explicit(
         )
 
     resolved, relative_year_resolved = _resolve_relative_years(
-        candidate.expression,
+        expression,
         base_time.year,
         config.relative_year_offsets,
     )
     resolved = normalize_quarter_aliases(resolved)
-    value = parse_explicit_expression(
+    value = parse_between_time_range(
+        resolved,
+        base_timestamp,
+        parser,
+        config,
+    ) or parse_explicit_expression(
         resolved,
         base_timestamp,
         parser,
@@ -1343,9 +1770,7 @@ def _execute_explicit(
     return (
         value
         if has_explicit_year
-        else _anchor_explicit_range(
-            value, base_time, candidate.direction, candidate.expression
-        )
+        else _anchor_explicit_range(value, base_time, candidate.direction, expression)
     )
 
 
@@ -1386,6 +1811,17 @@ def execute_candidate(
     if candidate.semantic_type == "relative":
         if candidate.duration_text is None or candidate.include_today is None:
             raise ValueError("relative 候选缺少参数")
+        if candidate.duration_text in config.relative_year_offsets:
+            return _execute_explicit(
+                SemanticCandidate(
+                    expression=candidate.duration_text,
+                    semantic_type="explicit",
+                    direction=candidate.direction,
+                ),
+                base_timestamp,
+                parser,
+                config,
+            )
         unit, amount = parse_duration_evidence(
             candidate.duration_text,
             base_timestamp,
@@ -1470,31 +1906,49 @@ def process_text(
             except Exception as exc:
                 if attempt:
                     raise
-                logging.debug(
-                    "Qwen 时间语义提取失败，将重试：%s", exc
-                )
+                logging.debug("Qwen 时间语义提取失败，将重试：%s", exc)
     except Exception as exc:  # 模型服务属于进程外边界
         logging.warning("Qwen 时间语义提取最终失败：%s", exc)
         return []
 
-    blocked_expressions = {
-        candidate.expression
-        for candidate in candidates
-        if candidate.semantic_type == "not_time"
-    }
+    known_candidates = set(candidates)
+    for recovered in _configured_relative_year_candidates(normalized_text, config):
+        if recovered not in known_candidates:
+            candidates.append(recovered)
+            known_candidates.add(recovered)
+
+    candidates = _recover_adjacent_explicit_candidates(
+        normalized_text,
+        candidates,
+        config,
+    )
+    candidates = _expand_compound_explicit_candidates(candidates, config)
+    candidates.extend(_body_compact_date_candidates(normalized_text))
+    candidates = _apply_configured_business_policy(
+        normalized_text,
+        candidates,
+        config,
+    )
+    candidates.extend(_book_title_blockers(normalized_text))
+    not_time_candidates = [
+        candidate for candidate in candidates if candidate.semantic_type == "not_time"
+    ]
     candidates = [
         candidate
         for candidate in candidates
         if candidate.semantic_type != "not_time"
-        and candidate.expression not in blocked_expressions
+        and not _is_blocked_by_not_time(
+            normalized_text,
+            candidate,
+            not_time_candidates,
+        )
     ]
-    has_not_time_evidence = bool(blocked_expressions)
+    has_not_time_evidence = bool(not_time_candidates)
 
     if any(
         candidate.semantic_type == "policy"
         and candidate.policy_id is not None
-        and config.core_policies[candidate.policy_id].operation
-        == "literal_latest"
+        and config.core_policies[candidate.policy_id].operation == "literal_latest"
         for candidate in candidates
     ):
         return "最新"
@@ -1503,9 +1957,7 @@ def process_text(
     failed: list[tuple[SemanticCandidate, Exception]] = []
     for candidate in candidates:
         try:
-            value = execute_candidate(
-                candidate, base_timestamp, parser, config
-            )
+            value = execute_candidate(candidate, base_timestamp, parser, config)
             if value[0] > value[1]:
                 raise ValueError("时间范围起点晚于终点")
             successful.append((candidate, value))
@@ -1517,9 +1969,7 @@ def process_text(
         config,
     )
     selected = set(selected_candidates)
-    ranges = [
-        value for candidate, value in successful if candidate in selected
-    ]
+    ranges = [value for candidate, value in successful if candidate in selected]
     only_one_policy = (
         len(selected_candidates) == 1
         and selected_candidates[0].semantic_type == "policy"
@@ -1581,9 +2031,7 @@ def run_interactive(
         normalized = text.strip()
         if not normalized or normalized.lower() in {"exit", "quit"}:
             break
-        output = process_text(
-            normalized, client, model, parser, config, clock=clock
-        )
+        output = process_text(normalized, client, model, parser, config, clock=clock)
         print(json.dumps(output, ensure_ascii=False, indent=2))
 
 

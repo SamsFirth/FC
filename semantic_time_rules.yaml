@@ -149,6 +149,11 @@
 #   - previous_complete_half_year：原时间之前的第一个完整半年。
 #     例：2025 年全年 → 2024 年下半年。
 #
+# triggers
+#   [必须填写] 能明确代表该业务类型的词语列表。Python 会用它纠正 Qwen
+#   偶尔把业务时间误标为普通 explicit 的情况。不同业务规则的 trigger
+#   尽量不要重复；复杂解释仍写在 instruction 中。
+#
 # instruction
 #   [自由填写] 给 Qwen 阅读的自然语言说明，写清：
 #   1. 哪些文件或表达适用；
@@ -161,6 +166,7 @@
 # - id: my_business_rule
 #   priority: 200
 #   action: next_complete_half_year
+#   triggers: [阶段总结, 项目复盘]
 #   instruction: |
 #     某类材料表示已经完成的统计周期。
 #     提取原文中的明确时间，并选择 my_business_rule。
@@ -212,6 +218,9 @@
 # - duration_text：relative 使用，必须是 expression 中的连续原文。
 # - include_today：relative 使用，只能是 true 或 false。
 # - action：通常不用填写，由 business_policies 的 action 决定。
+# - occurrence_index：可选。只有同一 expression 在原文出现多次、且各次语义
+#   不同时才填写，从 1 开始计数；其他情况省略。它用于区分“文件名中的日期”
+#   和“正文查询日期”等文字相同但位置不同的时间。
 #
 # 具体写法可直接参考文件底部现有 examples。
 # 一句话含多个时间表达时，可使用相同 input 添加多条 expected 案例。
@@ -429,6 +438,9 @@ business_policies:
   - id: summary
     priority: 200
     action: next_complete_half_year
+    triggers:
+      [工作总结, 年度总结, 年终总结, 总结报告, 述职报告, 工作年报,
+       年度报告, 项目总结, 决算, 财务报告, 审计报告, 绩效报告, 考核总结]
     instruction: |
       工作总结、年度总结、年终总结、总结报告、述职报告、工作年报、年度报告、项目总结、
       决算、财务报告、审计报告、绩效报告和考核总结等，表示已经完成的统计周期。
@@ -437,6 +449,9 @@ business_policies:
   - id: budget
     priority: 200
     action: previous_complete_half_year
+    triggers:
+      [预算报告, 预算草案, 预算方案, 预算说明, 预算编制报告, 年度预算,
+       财务预算, 经营预算, 投资预算, 资金预算, 采购预算]
     instruction: |
       预算报告、预算草案、预算方案、预算说明、预算编制报告、年度预算、
       财务预算、经营预算、投资预算、资金预算和采购预算等，依据此前统计周期编制。
@@ -445,6 +460,9 @@ business_policies:
   - id: plan
     priority: 200
     action: previous_complete_half_year
+    triggers:
+      [年度工作计划, 经营计划, 投资计划, 采购计划, 实施方案,
+       工作要点, 年度目标任务]
     instruction: |
       年度工作计划、经营计划、投资计划、采购计划、实施方案、工作要点和
       年度目标任务等，依据此前统计周期制定。提取原文中的明确时间并选择 plan。
