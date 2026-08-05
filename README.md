@@ -19,6 +19,7 @@
 conda activate shixi
 python -m pip install openai jionlp PyYAML \
   'gradio==5.49.1' 'huggingface-hub==0.36.2' \
+  'fastapi==0.136.3' 'starlette==0.52.1' \
   'prometheus-fastapi-instrumentator==7.1.0'
 ```
 
