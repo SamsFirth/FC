@@ -13,6 +13,10 @@ from typing import TypeAlias
 DateInterval: TypeAlias = tuple[date, date]
 
 DECAY_HALF_LIFE_DAYS = 365
+MIN_QUERY_HALF_LIFE_DAYS = 7
+MAX_QUERY_HALF_LIFE_DAYS = 180
+PUBLISH_SCORE_WEIGHT = 0.65
+VALIDITY_SCORE_WEIGHT = 0.35
 OUTPUT_PRECISION = 4
 
 
@@ -139,29 +143,56 @@ def parse_validity_interval(
     return interval
 
 
-def distance_decay(distance_days: int) -> float:
-    """按 365 天半衰期计算时间距离分数。"""
+def distance_decay(
+    distance_days: int,
+    half_life_days: float = DECAY_HALF_LIFE_DAYS,
+) -> float:
+    """按指定半衰期计算时间距离分数。"""
     if distance_days < 0:
         raise ValueError("时间距离不能为负数")
-    return 2 ** (-distance_days / DECAY_HALF_LIFE_DAYS)
+    if half_life_days <= 0:
+        raise ValueError("半衰期必须大于 0")
+    return 2 ** (-distance_days / half_life_days)
+
+
+def query_half_life_days(query: DateInterval) -> float:
+    """根据查询跨度生成 7～180 天的动态半衰期。"""
+    return min(
+        MAX_QUERY_HALF_LIFE_DAYS,
+        max(MIN_QUERY_HALF_LIFE_DAYS, inclusive_days(*query) / 2),
+    )
+
+
+def best_validity_coverage(
+    queries: list[DateInterval],
+    validity: DateInterval,
+) -> float:
+    """返回有效期对多个“或”查询区间的最佳覆盖率。"""
+    return max(
+        interval_overlap_days(query, validity) / inclusive_days(*query)
+        for query in queries
+    )
 
 
 def score_against_validity(
     queries: list[DateInterval],
     validity: DateInterval,
+    publish_date: date,
 ) -> float:
-    """按查询日期集合与有效期的重合系数评分。"""
-    query_days = sum(inclusive_days(*query) for query in queries)
-    overlap_days = sum(interval_overlap_days(query, validity) for query in queries)
-    validity_days = inclusive_days(*validity)
-    return overlap_days / min(query_days, validity_days)
+    """按发布时间 65%、有效期覆盖 35% 组合评分。"""
+    publish_score = best_publish_score(queries, publish_date)
+    validity_score = best_validity_coverage(queries, validity)
+    return (
+        PUBLISH_SCORE_WEIGHT * publish_score
+        + VALIDITY_SCORE_WEIGHT * validity_score
+    )
 
 
 def score_against_publish_date(
     query: DateInterval,
     publish_date: date,
 ) -> float:
-    """发布日期在区间内得 1，否则按最近边界距离衰减。"""
+    """发布日期在区间内得 1，否则按查询跨度动态衰减。"""
     inclusive_days(*query)
     if query[0] <= publish_date <= query[1]:
         return 1.0
@@ -169,7 +200,18 @@ def score_against_publish_date(
         interval_gap_days(
             query,
             (publish_date, publish_date),
-        )
+        ),
+        query_half_life_days(query),
+    )
+
+
+def best_publish_score(
+    queries: list[DateInterval],
+    publish_date: date,
+) -> float:
+    """返回发布日期对多个“或”查询区间的最佳匹配分。"""
+    return max(
+        score_against_publish_date(query, publish_date) for query in queries
     )
 
 
@@ -205,16 +247,11 @@ def calculate_confidence(
         return rounded_score(distance_decay((today - published).days))
 
     if validity is not None:
-        return rounded_score(score_against_validity(ranges, validity))
+        return rounded_score(
+            score_against_validity(ranges, validity, published)
+        )
 
-    weighted_score = 0.0
-    total_days = 0
-    for query in ranges:
-        days = inclusive_days(*query)
-        score = score_against_publish_date(query, published)
-        weighted_score += score * days
-        total_days += days
-    return rounded_score(weighted_score / total_days)
+    return rounded_score(best_publish_score(ranges, published))
 
 
 def prompt_nonnegative_integer(

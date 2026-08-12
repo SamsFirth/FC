@@ -27,9 +27,113 @@ from semantic_time_extractor import (
 
 REPORT_LAYOUT_CSS = """
 .gradio-container {
-    width: calc(100% - 32px) !important;
-    max-width: 1100px !important;
-    margin-inline: auto !important;
+    width: calc(100% - 16px) !important;
+    max-width: 450px !important;
+    margin: 0 auto !important;
+    padding: 8px 0 !important;
+}
+
+.gradio-container .gap {
+    gap: 8px !important;
+}
+
+.gradio-container label,
+.gradio-container label span,
+.gradio-container .block-title,
+.gradio-container .block-info {
+    font-size: 15px !important;
+    font-weight: 800 !important;
+}
+
+.gradio-container input,
+.gradio-container textarea {
+    font-size: 15px !important;
+    font-weight: 600 !important;
+}
+
+.gradio-container input::placeholder,
+.gradio-container textarea::placeholder {
+    font-size: 14px !important;
+    font-weight: 500 !important;
+}
+
+.gradio-container button[role="tab"] {
+    font-size: 16px !important;
+    font-weight: 800 !important;
+}
+
+.gradio-container button[role="tab"][aria-selected="true"] {
+    color: #1E3A5F !important;
+    border-color: #1E3A5F !important;
+}
+
+.gradio-container button {
+    font-size: 16px !important;
+    font-weight: 800 !important;
+}
+
+.gradio-container button.primary {
+    background: #1E3A5F !important;
+    border-color: #1E3A5F !important;
+    color: white !important;
+}
+
+.gradio-container button.primary:hover {
+    background: #152C49 !important;
+    border-color: #152C49 !important;
+}
+
+.gradio-container button.primary:active {
+    background: #102238 !important;
+}
+
+.gradio-container input:focus,
+.gradio-container textarea:focus {
+    border-color: #1E3A5F !important;
+    box-shadow: 0 0 0 1px #1E3A5F !important;
+}
+
+.gradio-container table th {
+    font-size: 14px !important;
+    font-weight: 800 !important;
+}
+
+.gradio-container table td {
+    font-size: 14px !important;
+    font-weight: 600 !important;
+}
+
+.gradio-container .wrap {
+    font-size: 15px !important;
+}
+
+#screenshot-query textarea {
+    height: 88px !important;
+    min-height: 88px !important;
+    max-height: 88px !important;
+    line-height: 1.45 !important;
+    overflow: hidden !important;
+    resize: none !important;
+    scrollbar-width: none !important;
+}
+
+#screenshot-output textarea {
+    height: 124px !important;
+    min-height: 124px !important;
+    max-height: 124px !important;
+    overflow: hidden !important;
+    resize: none !important;
+    scrollbar-width: none !important;
+    white-space: pre !important;
+    font-family: ui-monospace, SFMono-Regular, Consolas, monospace !important;
+    font-size: 18px !important;
+    line-height: 1.4 !important;
+    color: #1E3A5F !important;
+}
+
+#screenshot-query textarea::-webkit-scrollbar,
+#screenshot-output textarea::-webkit-scrollbar {
+    display: none !important;
 }
 """
 
@@ -73,6 +177,26 @@ def extraction_to_compact_ranges(result: object) -> list[list[str]]:
 def to_json_text(value: object) -> str:
     """将界面结果转换为 gr.JSON 可解析的 JSON 文本。"""
     return json.dumps(value, ensure_ascii=False)
+
+
+def _screenshot_date(raw: str) -> str:
+    """把完整时间点转换为截图所需的日期。"""
+    return datetime.strptime(raw, "%Y-%m-%d %H:%M:%S").strftime("%Y-%m-%d")
+
+
+def to_screenshot_json(value: object) -> str:
+    """把时间结果排成最多两个时间段可完整展示的紧凑 JSON。"""
+    if not isinstance(value, list) or not value:
+        return json.dumps(value, ensure_ascii=False)
+    rows = [
+        json.dumps(
+            [_screenshot_date(raw) for raw in item],
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
+        for item in value
+    ]
+    return "[\n" + ",\n".join(f"  {row}" for row in rows) + "\n]"
 
 
 def parse_range_rows(rows: Any) -> list[list[str]]:
@@ -177,11 +301,11 @@ def _raise_ui_error(exc: Exception) -> None:
 
 
 def build_demo(runtime: ExtractionRuntime) -> gr.Blocks:
-    """构建包含两个独立功能和一键链路的 Gradio 页面。"""
+    """构建时间抽取和置信度计算 Gradio 页面。"""
 
     def extraction_callback(text: str) -> object:
         try:
-            return to_json_text(extract_with_runtime(text, runtime))
+            return to_screenshot_json(extract_with_runtime(text, runtime))
         except Exception as exc:
             _raise_ui_error(exc)
 
@@ -196,38 +320,36 @@ def build_demo(runtime: ExtractionRuntime) -> gr.Blocks:
         except Exception as exc:
             _raise_ui_error(exc)
 
-    def pipeline_callback(
-        text: str,
-        effective: str,
-        expiry: str,
-        published: str,
-    ) -> tuple[object, float]:
-        try:
-            extracted, score = run_full_pipeline(
-                text, effective, expiry, published, runtime
-            )
-            return to_json_text(extracted), score
-        except Exception as exc:
-            _raise_ui_error(exc)
-
     with gr.Blocks(
         title="中文时间理解与文件置信度演示系统",
         css=REPORT_LAYOUT_CSS,
     ) as demo:
-        gr.Markdown(
-            "# 中文时间理解与文件置信度演示系统\n"
-            "自然语言时间抽取与文件时间置信度的一体化演示。"
-        )
-
         with gr.Tab("时间抽取"):
-            gr.Markdown("输入一句查询，结果为“最新”、时间段列表或空数组。")
             extraction_text = gr.Textbox(
-                label="查询文本",
+                label=None,
                 lines=3,
+                max_lines=3,
                 placeholder="例如：查一下最近三个月发布的文件",
+                show_label=False,
+                autoscroll=False,
+                elem_id="screenshot-query",
             )
-            extraction_button = gr.Button("提取时间", variant="primary")
-            extraction_output = gr.JSON(label="抽取结果")
+
+            extraction_output = gr.Textbox(
+                label="抽取结果",
+                lines=5,
+                max_lines=5,
+                interactive=False,
+                autoscroll=False,
+                elem_id="screenshot-output",
+            )
+
+            extraction_button = gr.Button(
+                "提取时间",
+                variant="primary",
+                elem_id="screenshot-extract-button",
+            )
+
             extraction_button.click(
                 extraction_callback,
                 extraction_text,
@@ -235,7 +357,6 @@ def build_demo(runtime: ExtractionRuntime) -> gr.Blocks:
             )
 
         with gr.Tab("置信度计算"):
-            gr.Markdown("普通日期使用 8 位 `YYYYMMDD`；输入“最新”时结束日期留空。")
             range_rows = gr.Dataframe(
                 headers=["开始日期", "结束日期"],
                 datatype=["str", "str"],
@@ -244,60 +365,41 @@ def build_demo(runtime: ExtractionRuntime) -> gr.Blocks:
                 col_count=2,
                 label="抽取时间段",
             )
-            with gr.Row():
-                effective = gr.Textbox(
-                    label="生效日期",
-                    placeholder="可留空",
-                )
-                expiry = gr.Textbox(
-                    label="失效日期",
-                    placeholder="可留空",
-                )
-                published = gr.Textbox(
-                    label="发布日期",
-                    placeholder="必填，如 20250803",
-                )
-            confidence_button = gr.Button("计算置信度", variant="primary")
-            confidence_output = gr.Number(label="时间置信度", precision=4)
-            confidence_button.click(
-                confidence_callback,
-                [range_rows, effective, expiry, published],
-                confidence_output,
+
+            published = gr.Textbox(
+                label="发布日期",
+                placeholder="必填，如 20250803",
             )
 
-        with gr.Tab("一键完整处理"):
-            gr.Markdown("一次完成时间抽取、格式转换和置信度计算。")
-            pipeline_text = gr.Textbox(
-                label="查询文本",
-                lines=3,
-                placeholder="例如：查一下最近三个月发布的文件",
+            effective = gr.Textbox(
+                label="生效日期",
+                placeholder="可留空，如 20250101",
             )
-            with gr.Row():
-                pipeline_effective = gr.Textbox(
-                    label="生效日期",
-                    placeholder="可留空",
-                )
-                pipeline_expiry = gr.Textbox(
-                    label="失效日期",
-                    placeholder="可留空",
-                )
-                pipeline_published = gr.Textbox(
-                    label="发布日期",
-                    placeholder="必填，如 20250803",
-                )
-            pipeline_button = gr.Button("开始完整处理", variant="primary")
-            with gr.Row():
-                pipeline_ranges = gr.JSON(label="时间抽取结果")
-                pipeline_score = gr.Number(label="时间置信度", precision=4)
-            pipeline_button.click(
-                pipeline_callback,
+
+            expiry = gr.Textbox(
+                label="失效日期",
+                placeholder="可留空，如 20251231",
+            )
+
+            confidence_button = gr.Button(
+                "计算置信度",
+                variant="primary",
+            )
+
+            confidence_output = gr.Number(
+                label="时间置信度",
+                precision=4,
+            )
+
+            confidence_button.click(
+                confidence_callback,
                 [
-                    pipeline_text,
-                    pipeline_effective,
-                    pipeline_expiry,
-                    pipeline_published,
+                    range_rows,
+                    effective,
+                    expiry,
+                    published,
                 ],
-                [pipeline_ranges, pipeline_score],
+                confidence_output,
             )
 
     return demo
